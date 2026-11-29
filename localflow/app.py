@@ -141,7 +141,7 @@ class LocalFlowApp:
             os.environ.get("LOCALFLOW_TEST_HOTKEY") or self.cfg.get("hotkey", "ctrl+alt"),
             self.cfg.get("handsfree_key", "space"),
             on_start=lambda mode="dictate": self._ctl.put(("start", mode)),
-            on_stop=lambda: self._ctl.put(("stop",)),
+            on_stop=lambda: self._ctl.put(("stop", getattr(self.hotkey, "stop_reason", "key release"))),
             on_cancel=lambda why: self._ctl.put(("cancel", why)),
             on_handsfree=lambda: self._ctl.put(("handsfree",)),
             command_hotkey=self._command_spec(), paste_hotkey=self._paste_spec(),
@@ -152,6 +152,9 @@ class LocalFlowApp:
         self._rec_id = 0
         self._recording = False
         self._locked = False
+        # one lock around "is recording N still on" + its pill update: the recording-pill timer, the controller
+        # (stop / cancel / hands-free) and finishing jobs never interleave between the check and the pill call
+        self._rec_lock = threading.RLock()
         self._ctx = ("", "")
         self._style = styles.StyleContext()
         self._session: Optional[StreamSession] = None
@@ -241,13 +244,29 @@ class LocalFlowApp:
         elif state == "hidden":
             self.overlay.set_state("hidden")
 
+    def _newer_recording(self, rid) -> bool:
+        """A recording newer than job ``rid`` is on, or was started after it (None = unknown id: only a recording
+        that is on right now counts)."""
+        return self._recording or (rid is not None and self._rec_id != rid)
+
     def _rid_toast(self, rid, state: str, text: str) -> None:
         """Toast for a finished dictation, shown even with ui.overlay off. If a newer recording started meanwhile,
         its pill wins: the toast is queued (bridge.toast waits until that recording / job is done)."""
-        if self._recording or self._rec_id != rid:
+        with self._rec_lock:
+            if not self._newer_recording(rid):
+                self.overlay.set_state(state, text)
+                return
+        self.bridge.toast.emit(state, text)
+
+    def _job_ov(self, rid, state: str, text: str = "") -> None:
+        """Pill update from a dictation / command job. If a newer recording started meanwhile, its pill wins:
+        "hidden" / "processing" are dropped and "error" / "info" wait in the toast queue (bridge.toast)."""
+        with self._rec_lock:
+            if not self._newer_recording(rid):
+                self._ov(state, text)
+                return
+        if state in ("error", "info"):
             self.bridge.toast.emit(state, text)
-        else:
-            self.overlay.set_state(state, text)
 
     def _insert_dictation(self, text: str, mode: str = "paste", restore: bool = True,
                           restore_delay_ms: int = 300) -> Optional[dict]:
@@ -292,12 +311,12 @@ class LocalFlowApp:
                 self._cmd_stop_sent = True
                 log.warning("max command duration reached")
                 self.hotkey.force_idle()
-                self._ctl.put(("stop",))
+                self._ctl.put(("stop", "max duration"))
             if self.audio.max_samples_hit:
                 self.audio.max_samples_hit = False
                 log.warning("max recording duration reached")
                 self.hotkey.force_idle()
-                self._ctl.put(("stop",))
+                self._ctl.put(("stop", "max duration"))
 
     # ------------------------------------------------------------------ controller thread (hotkey events)
     def _controller(self) -> None:
@@ -314,11 +333,13 @@ class LocalFlowApp:
                 elif kind == "handsfree":
                     self._do_handsfree()
                 elif kind == "stop":
-                    self._do_stop()
+                    self._do_stop(ev[1] if len(ev) > 1 else "key release")
                 elif kind == "cancel":
                     self._do_cancel(ev[1])
             except Exception:
                 log.exception("controller error on %s", ev)
+                if self._recording:
+                    self._log_end(self._rec_id, "error", time.perf_counter() - self._t_start, self._locked)
                 self._recording = False
                 self.outmute.release()
                 try:        # stop capturing too, or the mic buffer keeps growing until the next dictation
@@ -425,65 +446,110 @@ class LocalFlowApp:
             return "Model loading…"
         return "Command" if self._mode == "command" else self._style_label()
 
+    def _handsfree_label(self) -> str:
+        """Locked pill: how to stop it ("Press Ctrl+Alt to stop"). The lock icon already says hands-free."""
+        spec = self.cfg.get("command_mode.hotkey", "ctrl+win") if self._mode == "command" else \
+            self.cfg.get("hotkey", "ctrl+alt")
+        return f"Press {fmt_chord(spec) or 'the hotkey'} to stop"
+
     def _show_recording(self, rid: int) -> None:
         # only show UI if the user is still holding (not a Ctrl+Alt+<key> shortcut)
-        if self._recording and self._rec_id == rid:
-            self._ov("handsfree" if self._locked else "recording", self._rec_label())
-            self._snd("start")
+        with self._rec_lock:            # _do_stop / _do_cancel can't hide the pill between the check and the show
+            if not (self._recording and self._rec_id == rid):
+                return
+            if self._locked:
+                self._ov("handsfree", self._handsfree_label())
+            else:
+                self._ov("recording", self._rec_label())
             self._ui_shown = rid
-            if not self._meeting_on:    # mute only after the start cue had time to play
-                self.outmute.engage(rid, delay=0.2 if self.cfg.get("ui.sounds", True) else 0.0)
+        self._snd("start")
+        if not self._meeting_on:    # mute only after the start cue had time to play
+            self.outmute.engage(rid, delay=0.2 if self.cfg.get("ui.sounds", True) else 0.0)
+
+    # how long the speakers get to come back before a hands-free cue plays (outmute waits at most this long)
+    _CUE_UNMUTE_WAIT = 0.4
 
     def _do_handsfree(self) -> None:
-        if not self._recording:
-            return
-        self._locked = True
-        self._ov("handsfree", self._rec_label())
-        self._snd("start")
-        self._ui_shown = self._rec_id
+        with self._rec_lock:
+            if not self._recording:
+                return
+            self._locked = True
+            rid = self._rec_id
+            self._ov("handsfree", self._handsfree_label())
+            self._ui_shown = rid
+        log.info("hands-free lock on (recording %d)", rid)
+        self._lock_cue(rid)
 
-    def _do_stop(self) -> None:
-        if not self._recording:
+    def _lock_cue(self, rid: int) -> None:
+        """The hands-free lock cue. The speakers are usually muted by now (audio.mute_output_while_dictating), so
+        unmute them for the cue and mute again right after it."""
+        if not self.cfg.get("ui.sounds", True):
             return
-        self._recording = False
-        self.outmute.release()          # speakers back on before the stop cue and STT
-        rid = self._rec_id
-        t_release = time.perf_counter()
-        held = t_release - self._t_start
-        min_d = float(self.cfg.get("audio.min_duration_s", 0.3))
-        if held < min_d:
+        self.outmute.release(wait=self._CUE_UNMUTE_WAIT)
+        self._snd("start")
+        if self.cfg.get("audio.mute_output_while_dictating", True) and not self._meeting_on \
+                and self._recording and self._rec_id == rid:
+            self.outmute.arm(rid)
+            self.outmute.engage(rid, delay=0.25)
+
+    def _log_end(self, rid: int, how: str, held: float, locked: bool) -> None:
+        """One line per recording end (never any dictated text): what the log of a "stuck pill" report shows."""
+        if locked:
+            log.info("hands-free lock off (recording %d, %s)", rid, how)
+        log.info("recording %d ended (%s): mode=%s held=%.2fs locked=%s", rid, how, self._mode, held,
+                 "yes" if locked else "no")
+
+    def _do_stop(self, how: str = "key release") -> None:
+        """``how``: key release | watchdog resync | lock stop | max duration (logged; "too short" is decided here)."""
+        with self._rec_lock:
+            if not self._recording:
+                return
+            self._recording = False
+            rid, locked = self._rec_id, self._locked
+            t_release = time.perf_counter()
+            held = t_release - self._t_start
+            short = held < float(self.cfg.get("audio.min_duration_s", 0.3))
+            if short:
+                self._ov("hidden")
+            else:
+                self._ov("processing", "Working…" if self._mode == "command" else "")
+        self._log_end(rid, "too short" if short else how, held, locked)
+        # speakers back on before the stop cue and STT (a locked recording waits a little longer: its end cue
+        # is the only feedback that the lock is off)
+        self.outmute.release(wait=self._CUE_UNMUTE_WAIT if locked else 0.15)
+        if short:
             self._drop_session()
             self.audio.cancel()
-            log.info("discarded: too short (%.2fs held)", held)
-            self._ov("hidden")
             self._fg_end(rid)
             return
         if self._mode == "command":
             audio = self.audio.end()
-            self._ov("processing", "Working…")
             self._snd("stop")
             self._jobs.put(("command", rid, audio, self._target, t_release))
             return
         session, self._session = self._session, None
         audio = self.audio.end()
-        self._ov("processing")
         self._snd("stop")
         self._jobs.put(("dictate", rid, audio, self._ctx, self._style, session, t_release))
 
     def _do_cancel(self, why: str) -> None:
-        if not self._recording:
-            return
-        self._recording = False
-        self.outmute.release()
+        """``why``: esc | shortcut | game mode | paused | hotkey-changed."""
+        with self._rec_lock:
+            if not self._recording:
+                return
+            self._recording = False
+            rid, locked = self._rec_id, self._locked
+            if why == "esc":
+                self._ov("info", "Cancelled")
+            else:
+                self._ov("hidden")
+        self._log_end(rid, why, time.perf_counter() - self._t_start, locked)
+        self.outmute.release(wait=self._CUE_UNMUTE_WAIT if locked else 0.15)
         self._drop_session()
         self.audio.cancel()
-        self._fg_end(self._rec_id)
-        log.info("recording cancelled (%s)", why)
+        self._fg_end(rid)
         if why == "esc":
-            self._ov("info", "Cancelled")
             self._snd("cancel")
-        else:
-            self._ov("hidden")
 
     # ------------------------------------------------------------------ worker thread (STT -> cleanup -> insert)
     def _worker(self) -> None:
@@ -509,27 +575,27 @@ class LocalFlowApp:
             except Exception:
                 log.exception("%s job failed", kind)
 
-    def _wait_stt(self) -> bool:
+    def _wait_stt(self, rid=None) -> bool:
         """Wait (up to 2 min) for the speech model. False = job dropped (overlay already updated)."""
         waited = 0.0
         if not self.stt.ready and not self._game_blocks():
-            self._ov("processing", "Loading model…")       # not just dots: say why this one takes longer
+            self._job_ov(rid, "processing", "Loading model…")      # not just dots: say why this one takes longer
         while not self.stt.ready and waited < 120 and not self._shutdown.is_set() and not self._game_blocks():
             time.sleep(0.25)
             waited += 0.25
         if not self.stt.ready and self._game_blocks():
             log.info("dictation dropped: game mode")
-            self._ov("hidden")
+            self._job_ov(rid, "hidden")
             return False
         if not self.stt.ready:
-            self._ov("error", "Speech model not ready")
+            self._job_ov(rid, "error", "Speech model not ready")
             self._snd("error")
             return False
         return True
 
     def _run_dictation(self, rid, audio, ctx, sty, session, t_rel) -> None:
         try:
-            if not self._wait_stt():
+            if not self._wait_stt(rid):
                 return
             r = self.pipeline.process(audio, app_exe=ctx[0], app_title=ctx[1], t_release=t_rel,
                                       style_ctx=sty, session=session)
@@ -543,19 +609,19 @@ class LocalFlowApp:
                 elif r.get("copied"):           # no text box focused: the text is on the clipboard
                     self._rid_toast(rid, "info", fieldprobe.COPIED_TOAST)
                 else:
-                    self._ov("hidden")
+                    self._job_ov(rid, "hidden")
             elif r["status"] == "discard":
                 log.info("discarded: %s", r["reason"])
-                self._ov("hidden")
+                self._job_ov(rid, "hidden")
             else:
-                self._ov("error", "Couldn't insert text")
+                self._job_ov(rid, "error", "Couldn't insert text")
                 self._snd("error")
         except ModelUnloaded:
             log.info("dictation dropped: speech model unloaded (game mode)")
-            self._ov("hidden")
+            self._job_ov(rid, "hidden")
         except Exception:
             log.exception("dictation failed")
-            self._ov("error", "Transcription failed")
+            self._job_ov(rid, "error", "Transcription failed")
             self._snd("error")
         finally:
             if session is not None:     # dropped before pipeline.finish (model not ready, error): stop its threads
@@ -573,9 +639,9 @@ class LocalFlowApp:
         return bool(exe) and exe.lower() not in {str(a).lower() for a in apps}
 
     def _command_failed(self, why: str, instruction: str, exe: str, title: str, dur: float,
-                        output: str = "", toast: str = "") -> None:
+                        output: str = "", toast: str = "", rid=None) -> None:
         log.warning("command failed (%s): app=%s instruction=%r", why, exe or "?", instruction[:100])
-        self._ov("error", toast or f"Command failed: {why}")
+        self._job_ov(rid, "error", toast or f"Command failed: {why}")
         self._snd("error")
         if instruction and self.cfg.get("history.enabled", True):
             try:
@@ -591,20 +657,20 @@ class LocalFlowApp:
         dur = len(audio) / 16000.0
         instruction = text = ""
         try:
-            if not self._wait_stt():
+            if not self._wait_stt(rid):
                 return
             cfg = self.cfg
             if dur < float(cfg.get("audio.min_duration_s", 0.3)) or \
                     peak_window_rms(audio) < float(cfg.get("audio.silence_rms", 0.006)):
                 log.info("command discarded: silence")
-                self._ov("info", "No command heard")
+                self._job_ov(rid, "info", "No command heard")
                 return
             words = [x for x in (cfg.get("dictionary", {}) or {}).get("words", []) if str(x).strip()]
             res = self.stt.transcribe(normalize(audio), hotwords=words)
             instruction = (res.text or "").strip()
             if not instruction:
                 log.info("command discarded: %s", res.dropped or "empty transcript")
-                self._ov("info", "No command heard")
+                self._job_ov(rid, "info", "No command heard")
                 return
             log.info("command: %r (app=%s, %.1fs audio, stt %d ms)", instruction[:150], exe or "?", dur, res.ms)
             if cfg.get("command_mode.answer_questions", True) and ask.is_question(instruction):
@@ -612,16 +678,16 @@ class LocalFlowApp:
             selection = ""
             if self._can_capture(exe):
                 if not wait_modifiers_released(2.0):
-                    return self._command_failed("keys still held", instruction, exe, title, dur)
+                    return self._command_failed("keys still held", instruction, exe, title, dur, rid=rid)
                 if foreground_hwnd() != hwnd:
-                    return self._command_failed("window changed", instruction, exe, title, dur)
+                    return self._command_failed("window changed", instruction, exe, title, dur, rid=rid)
                 cst, sel = capture_selection(int(cfg.get("command_mode.capture_timeout_ms", 600)), target_hwnd=hwnd)
                 if cst == "window":
-                    return self._command_failed("window changed", instruction, exe, title, dur)
+                    return self._command_failed("window changed", instruction, exe, title, dur, rid=rid)
                 if cst == "busy":
-                    return self._command_failed("clipboard busy", instruction, exe, title, dur)
+                    return self._command_failed("clipboard busy", instruction, exe, title, dur, rid=rid)
                 if cst == "uncertain":
-                    return self._command_failed("couldn't read the selection", instruction, exe, title, dur)
+                    return self._command_failed("couldn't read the selection", instruction, exe, title, dur, rid=rid)
                 selection = sel if cst == "text" else ""
                 log.info("command: selection %s", f"{len(selection)} chars" if selection else "none")
             else:
@@ -629,11 +695,11 @@ class LocalFlowApp:
             text, info = self.cleaner.command(instruction, selection, exe)
             if not text:
                 why = info.get("reason") or "no answer"
-                return self._command_failed(why, instruction, exe, title, dur,
+                return self._command_failed(why, instruction, exe, title, dur, rid=rid,
                                             toast="Select some text first" if why == "nothing selected" else "")
             if foreground_hwnd() != hwnd:
                 return self._command_failed("window changed", instruction, exe, title, dur, output=text,
-                                            toast="Window changed - result saved to history")
+                                            toast="Window changed - result saved to history", rid=rid)
             ins = insert_text(text, mode=cfg.get("insert.mode", "paste"),
                               restore=bool(cfg.get("insert.restore_clipboard", True)),
                               restore_delay_ms=int(cfg.get("insert.restore_delay_ms", 300)), require_release=True,
@@ -642,7 +708,7 @@ class LocalFlowApp:
                 why = {"modifiers held": "keys still held"}.get(ins.get("reason"), ins.get("reason") or "insert failed")
                 toast = {"keys still held": "Keys held", "window changed": "Window changed"}.get(why, "Couldn't insert")
                 return self._command_failed(why, instruction, exe, title, dur, output=text,
-                                            toast=f"{toast} - result saved to history")
+                                            toast=f"{toast} - result saved to history", rid=rid)
             self.last_text = text
             total_ms = int((time.perf_counter() - t_rel) * 1000)
             note = f"  [on selection: {len(selection)} chars]" if selection else ""
@@ -660,14 +726,14 @@ class LocalFlowApp:
                     log.exception("history write failed")
             log.info("command done: stt %d ms | llm %d ms | total %d ms | %s -> %r", res.ms, info.get("ms", 0),
                      total_ms, exe or "?", text[:120])
-            self._ov("hidden")
+            self._job_ov(rid, "hidden")
         except ModelUnloaded:
             log.info("command dropped: speech model unloaded (game mode)")
-            self._ov("hidden")
+            self._job_ov(rid, "hidden")
         except Exception as e:
             log.exception("command failed")
             self._command_failed(f"error: {type(e).__name__}", instruction, exe, title, dur, output=text,
-                                 toast="Command failed")
+                                 toast="Command failed", rid=rid)
         finally:
             self._fg_end(rid)
 
@@ -697,7 +763,7 @@ class LocalFlowApp:
             ans, info = self.cleaner.answer(question, selection, exe)
             if not ans:
                 why = info.get("reason") or "no answer"
-                return self._command_failed(why, instruction, exe, title, dur, toast=f"Couldn't answer: {why}")
+                return self._command_failed(why, instruction, exe, title, dur, toast=f"Couldn't answer: {why}", rid=rid)
         self.last_text = ans
         total_ms = int((time.perf_counter() - t_rel) * 1000)
         note = f"  [answer, on selection: {len(selection)} chars]" if selection else "  [answer]"
@@ -1230,7 +1296,7 @@ class LocalFlowApp:
                 self.history.set_limits(int(self.cfg.get("history.max_entries", 5000)),
                                         float(self.cfg.get("history.retention_days", 0) or 0))
             if ch("handsfree_key"):
-                self.hotkey.set_handsfree_key(self.cfg.get("handsfree_key"))
+                self.hotkey.set_handsfree_key(self.cfg.get("handsfree_key", "space"))
             if ch("enabled"):
                 en = bool(self.cfg.get("enabled"))
                 self._sync_hotkey()

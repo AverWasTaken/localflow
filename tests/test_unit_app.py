@@ -83,6 +83,7 @@ class FakeCleaner:
 class FakeHotkey:
     def __init__(self, *a, **k):
         self.idled = 0
+        self.kw = k                 # the callbacks the app wired (on_start, on_stop, ...)
 
     def set_enabled(self, *a):
         pass

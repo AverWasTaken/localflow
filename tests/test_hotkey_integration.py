@@ -263,7 +263,7 @@ def main():
         time.sleep(1.0)
         check("Ctrl+Alt+T: key passed through to app", T in received, f"(received {received})")
         check("Ctrl+Alt+T: no dictation triggered", applog().count("dictation:") == n_before)
-        check("Ctrl+Alt+T: recording cancelled silently", "cancelled (shortcut)" in applog())
+        check("Ctrl+Alt+T: recording cancelled silently", "ended (shortcut)" in applog())
 
         # ---------- 3. hands-free: Ctrl+Alt+Space locks, Ctrl+Alt again stops
         received.clear()
@@ -292,7 +292,7 @@ def main():
         key(ALT, up=True)
         key(CTRL, up=True)
         time.sleep(1.0)
-        check("Esc cancels recording", "cancelled (esc)" in applog() and applog().count("dictation:") == n_before)
+        check("Esc cancels recording", "ended (esc)" in applog() and applog().count("dictation:") == n_before)
         check("Esc swallowed", ESC not in received)
 
         # ---------- 5. too-short tap discarded

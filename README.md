@@ -174,11 +174,17 @@ at most once a minute.
 | Action | Keys |
 |---|---|
 | Dictate (push-to-talk) | Hold **Ctrl+Alt** (either side), speak, release |
-| Hands-free | While holding Ctrl+Alt, tap **Space**, let go and keep talking. Press Ctrl+Alt again to stop |
+| Hands-free | While holding Ctrl+Alt, tap **Space**, let go and keep talking. The pill shows a lock and "Press Ctrl+Alt to stop". Press Ctrl+Alt again to stop |
 | Cancel | **Esc** while recording |
 | Command mode | Hold **Ctrl+Win** and say an instruction (rewrites selected text, or writes at the cursor) |
 | Paste last transcript | **Alt+Shift+Z** |
 | Normal shortcuts | Ctrl+Alt+anything else cancels the recording silently and the key goes through |
+
+The hands-free lock plays the start sound (the speakers are unmuted for it, then muted again) and its pill says
+how to stop. If you lock it by accident, turn it off in Settings > General ("Hands-free lock with Space") or set
+`"handsfree_key": "none"` in the config file (`"off"` and `""` work too). With the lock off, Space while holding the
+keys is ignored: the recording keeps going and no space is typed. `handsfree_key` can also be
+`"tab"`, `"enter"` or `"backspace"`; any other name means Space.
 
 Recordings under 0.3 s or silent are dropped. Utterances under 4 words skip the LLM (but still get the style's
 deterministic pass). The tray icon (a blue waveform) menu has Open LocalFlow (the Home window with your history),
@@ -338,7 +344,8 @@ Everything lives in `%APPDATA%\LocalFlow\`:
   window writes to it.
 - `history.db` (SQLite), `localflow.log` (rotating), `llama-server.log`, `crash.log`, `sounds/`.
 
-Key settings: `hotkey` ("ctrl+alt"; any of ctrl/alt/shift/win), `mic.match` and `mic.device` (see
+Key settings: `hotkey` ("ctrl+alt"; any of ctrl/alt/shift/win), `handsfree_key` ("space"; "none" turns the
+hands-free lock off), `mic.match` and `mic.device` (see
 [Microphone](#microphone)), `audio.keep_open` (always-open stream + 400 ms pre-roll), `audio.mute_output_while_dictating` (default on: mutes
 the default speakers while you hold the keys and unmutes them on release; devices already muted are left alone; an
 `output_mute.json` marker in this folder makes the next start unmute them after a crash), `stt.model/language/device`,
@@ -399,6 +406,11 @@ The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log).
   Sound settings, use tray > Microphone, or set `mic.match`.
 - **Cleanup seems off**: tray > AI cleanup toggles it; `llama-server.log` shows server problems. Port 8765 must be free
   (change `cleanup.port` if not). If the CUDA 13 build won't load on an older driver, update the driver.
+- **The recording pill stays up after you let go**: if it shows a lock, the hands-free lock was turned on (Space while
+  holding the keys); press the keys again to stop, or turn the lock off (see [Use](#use)). Every recording writes
+  one line when it ends, for example `recording 12 ended (key release): mode=dictate held=3.42s locked=no` (how it
+  ended, seconds from key-down to stop, whether it was locked; never the dictated text). Please add those lines to
+  a bug report.
 - **Alt menu pops up after dictating** (Alt-only hotkeys): LocalFlow injects VK 0xE8 before the Alt key-up to prevent
   it.
 - **Wrong style in an app**: dictate once and read `recording started: app=... title=...` in the log, then fix or add a
