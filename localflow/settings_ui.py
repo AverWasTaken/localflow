@@ -30,7 +30,8 @@ from .palette import CONTROL_W  # noqa: E402
 from .theme import KeyChip  # noqa: E402
 from .theme import btn as _btn, confirm as _theme_confirm, page as _page  # noqa: E402
 from .icons import icon as _icon, mark_pixmap, muted_icon, nav_icon  # noqa: E402
-from .uifmt import (RETENTION_CHOICES, command_combo_error, fmt_chord, parse_mods)  # noqa: E402
+from .uifmt import (RETENTION_CHOICES, command_combo_error, fmt_chord, handsfree_key_name,  # noqa: E402
+                    parse_mods)
 
 
 def _combo(width: int = CONTROL_W) -> QComboBox:
@@ -153,6 +154,14 @@ def transcript_style_names(cfg) -> list[str]:
     except Exception:
         names = list(_styles.DEFAULT_STYLES)
     return ["raw"] + [n for n in names if n != "raw"]
+
+
+def _handsfree_text(key: str) -> tuple[str, str]:
+    """Title + description of the hands-free lock switch for ``key`` ("Space")."""
+    return (f"Hands-free lock with {key}",
+            f"While holding the keys, tap {key} to keep recording without holding. The pill then says how to stop: "
+            "press the keys again, or Esc to cancel. Turn this off if you lock it by accident: Space is then ignored "
+            "while you hold the keys.")
 
 
 class SettingsWindow(QWidget):
@@ -341,13 +350,10 @@ class SettingsWindow(QWidget):
         ml.addStretch(1)
         c.add_row("Push-to-talk keys", "Hold these modifier keys together to dictate; release to insert. "
                   "Ctrl+Alt is the default.", mods, stack=True)
-        self.handsfree_info = QLineEdit()
-        self.handsfree_info.setReadOnly(True)
-        self.handsfree_info.setFixedWidth(CONTROL_W)
-        self.handsfree_info.setToolTip("To change it, edit handsfree_key in config.json.")
-        row = c.add_row("Hands-free lock", "While holding the hotkey, tap this key to keep recording without "
-                        "holding. Tap the hotkey again to finish.", self.handsfree_info)
-        row.setToolTip("To change it, edit handsfree_key in config.json.")
+        self.handsfree_sw = Switch()
+        self._handsfree_key = "space"       # the key turning the switch on saves (handsfree_key in config.json)
+        self.handsfree_row = c.add_row(*_handsfree_text("Space"), self.handsfree_sw)
+        self.handsfree_row.setToolTip("The key is handsfree_key in config.json (space, tab, enter or backspace).")
         self.mic_combo = _combo(0)
         c.add_row("Microphone", "Auto follows the Windows default recording device, even when you change it later.",
                   self.mic_combo, stack=True)
@@ -1194,8 +1200,15 @@ class SettingsWindow(QWidget):
         mods = {m.strip().lower() for m in str(cfg.get("hotkey", "ctrl+alt")).split("+")}
         for k, cb in self.mod_boxes.items():
             cb.setChecked(k in mods)
-        hf = str(cfg.get("handsfree_key", "space"))
-        self.handsfree_info.setText(f"Tap {hf.capitalize()} while holding")
+        hf = handsfree_key_name(cfg.get("handsfree_key", "space"))
+        self._handsfree_key = hf or "space"
+        self.handsfree_sw.setChecked(bool(hf))
+        title, desc = _handsfree_text(fmt_chord(self._handsfree_key))
+        for lbl in self.handsfree_row.findChildren(QLabel):
+            if lbl.objectName() == "rowTitle":
+                lbl.setText(title)
+            elif lbl.objectName() == "rowDesc":
+                lbl.setText(desc)
 
         # microphones
         self.mic_combo.clear()
@@ -1311,6 +1324,7 @@ class SettingsWindow(QWidget):
             return None
         return {
             "hotkey": "+".join(mods),
+            "handsfree_key": self._handsfree_key if self.handsfree_sw.isChecked() else "none",
             "mic": {"device": self.mic_combo.currentData() or ""},
             "audio": {"mute_output_while_dictating": self.outmute_sw.isChecked()},
             "stt": {"model": self.model_combo.currentData(), "language": self.lang_combo.currentData()},

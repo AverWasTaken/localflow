@@ -120,6 +120,21 @@ def fmt_chord(spec: str) -> str:
     return "+".join(out)
 
 
+HANDSFREE_KEYS = ("space", "tab", "enter", "backspace")
+HANDSFREE_OFF = ("", "none", "off")
+
+
+def handsfree_key_name(spec) -> str:
+    """Config ``handsfree_key`` -> "space" | "tab" | "enter" | "backspace", or "" when the hands-free lock is off
+    ("none", "off", "", null, false). Any other name means Space, as before."""
+    if spec is None or spec is False:
+        return ""
+    s = str(spec).strip().lower()
+    if s in HANDSFREE_OFF:
+        return ""
+    return s if s in HANDSFREE_KEYS else "space"
+
+
 def command_combo_error(dictate, command) -> str:
     """Mirror of the hotkey manager's rule: the command combo must be non-empty and neither equal to, nor a subset
     or superset of, the dictation combo. Returns "" when fine, else a short message for the UI."""

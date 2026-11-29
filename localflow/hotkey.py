@@ -7,7 +7,10 @@ Behaviour
 - Any non-modifier key while held (a real shortcut like Ctrl+Alt+T) -> on_cancel("shortcut"),
   the key is passed through untouched.
 - Tap Space while held -> hands-free lock (on_handsfree); keys can be released. Press the combo
-  again to stop, Esc to cancel.  Esc while holding also cancels. Same in both modes.
+  again to stop, Esc to cancel.  Esc while holding also cancels. Same in both modes. handsfree_key "none" / "off" /
+  "" turns the lock off (Space while held is then swallowed and ignored: a bumped Space never ends the recording).
+- ``stop_reason`` says why the last on_stop fired: "key release", "watchdog resync" (a missed key-up found by the
+  watchdog) or "lock stop" (combo pressed again in hands-free).
 - Optional "paste last" chord (default Alt+Shift+Z): in idle with exactly its modifiers held, its key is swallowed,
   a menu mask is injected (no menu bar / keyboard-layout switch) and on_paste() fires.
 - When Alt/Win is part of the combo, a dummy unassigned keystroke (VK 0xE8) is injected just before
@@ -28,6 +31,7 @@ from ctypes import wintypes
 from typing import Callable, Optional
 
 from . import winutil as w
+from .uifmt import handsfree_key_name
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +39,9 @@ WH_KEYBOARD_LL = 13
 WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x100, 0x101, 0x104, 0x105
 WM_TIMER, WM_QUIT = 0x113, 0x12
 LLKHF_INJECTED = 0x10
+WATCHDOG_MS = 100           # watchdog timer period
+RESYNC_S = 0.4              # a tracked key the OS reports up for longer than this was a missed key-up...
+HOLD_RESYNC_S = 0.1         # ...while recording on hold, for the keys of the held combo: recover within ~200 ms
 
 LRESULT = ctypes.c_ssize_t
 WPARAM = ctypes.c_size_t
@@ -131,7 +138,8 @@ class HotkeyManager:
                  command_hotkey: Optional[str] = None, paste_hotkey: Optional[str] = None,
                  on_paste: Optional[Callable[[], None]] = None):
         self.required = parse_hotkey(hotkey)        # the dictation combo
-        self.handsfree_vk = _KEYNAME_TO_VK.get(handsfree_key.lower(), w.VK_SPACE)
+        self.handsfree_vk: Optional[int] = None
+        self.set_handsfree_key(handsfree_key)
         self._cb_start, self._cb_stop = on_start, on_stop
         self._cb_cancel, self._cb_handsfree = on_cancel, on_handsfree
         self._cb_paste = on_paste
@@ -145,6 +153,8 @@ class HotkeyManager:
         self.state = "idle"          # idle | hold | locked | suppressed
         self._armed_stop = False
         self._needs_mask = False
+        self.stop_reason = "key release"    # why the last on_stop fired (read by the app inside the callback)
+        self._resyncing = False             # True while the watchdog replays a missed key-up
         self._down: dict[int, float] = {}   # vk -> time pressed (physical keys we know are down)
         self._swallow: set[int] = set()     # vks whose down/up/repeat we swallow
         # Tab autocomplete (autocomplete.Autocomplete): note_key(vk) on every non-modifier key-down (a counter, no
@@ -221,8 +231,14 @@ class HotkeyManager:
             self._validate()
         log.info("paste-last hotkey set to %s", self._paste_spec if self.paste else "off")
 
-    def set_handsfree_key(self, name: str) -> None:
-        self.handsfree_vk = _KEYNAME_TO_VK.get(name.lower(), w.VK_SPACE)
+    def set_handsfree_key(self, name) -> None:
+        """"space" / "tab" / "enter" / "backspace"; "none" / "off" / "" turns the hands-free lock off.
+        An unknown name means Space."""
+        key = handsfree_key_name(name)
+        if key and str(name).strip().lower() != key:
+            log.warning("handsfree_key %r is not a known key (space, tab, enter, backspace) - using space", name)
+        self.handsfree_vk = _KEYNAME_TO_VK[key] if key else None
+        log.info("hands-free lock key: %s", key or "off")
 
     def set_enabled(self, enabled: bool) -> None:
         with self._lock:
@@ -266,7 +282,7 @@ class HotkeyManager:
         self._install()
         log.info("keyboard hook installed=%s", self.installed)
         self._ready.set()
-        timer = u32.SetTimer(None, 0, 400, self._timer_proc)
+        timer = u32.SetTimer(None, 0, WATCHDOG_MS, self._timer_proc)
         msg = wintypes.MSG()
         while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             u32.TranslateMessage(ctypes.byref(msg))
@@ -305,6 +321,10 @@ class HotkeyManager:
             cb(*args)
         except Exception:
             log.exception("hotkey callback failed")
+
+    def _fire_stop(self, reason: str) -> None:
+        self.stop_reason = reason
+        self._fire(self._cb_stop)
 
     def _inject_mask(self) -> None:
         if os.environ.get("LOCALFLOW_NO_MASK"):      # test hook: negative control for the menu-mask test
@@ -346,12 +366,12 @@ class HotkeyManager:
                                 break
                     elif st == "locked" and self._armed_stop and req <= held:
                         self.state = "suppressed"
-                        self._fire(self._cb_stop)
+                        self._fire_stop("lock stop")
                     return False
                 # ---- modifier released
                 if st == "hold" and not req <= held:
                     self.state = "suppressed" if held & req else "idle"
-                    self._fire(self._cb_stop)
+                    self._fire_stop("watchdog resync" if self._resyncing else "key release")
                 elif st == "locked" and not req <= held:
                     self._armed_stop = True
                 elif st == "suppressed" and not held & req:
@@ -391,11 +411,16 @@ class HotkeyManager:
                 self._fire(self._cb_paste)
                 return True
             if st == "hold":
-                if vk == self.handsfree_vk:
+                if self.handsfree_vk is not None and vk == self.handsfree_vk:
                     self.state = "locked"
                     self._armed_stop = False
                     self._swallow.add(vk)
                     self._fire(self._cb_handsfree)
+                    return True
+                if self.handsfree_vk is None and vk == w.VK_SPACE:
+                    # lock off: Space sits next to Ctrl and Alt, so a bumped Space must not cost the dictation.
+                    # Not a shortcut (no cancel) and not typed: swallowed with its repeats and key-up.
+                    self._swallow.add(vk)
                     return True
                 if vk == w.VK_ESCAPE:
                     self._swallow.add(vk)
@@ -419,11 +444,24 @@ class HotkeyManager:
         try:
             now = time.monotonic()
             with self._lock:
-                # 1) drop keys we think are down but the OS says are up (missed key-up)
+                # 1) drop keys we think are down but the OS says are up (missed key-up). While recording on hold,
+                #    the keys of the held combo are checked sooner, so a missed release stops the recording within
+                #    ~200 ms. Only keys the hook tracked count (the fake AltGr Ctrl never gets into _down), and
+                #    swallowed keys stay on the slow path: the OS never saw them, so it always reports them up.
+                hold_vks = {v for v in self._down if self.state == "hold" and v not in self._swallow
+                            and _VK_TO_GROUP.get(v) in self._active}
                 for vk in list(self._down):
-                    if now - self._down[vk] > 0.4 and not w.is_vk_down(vk):
-                        log.warning("resync: missed key-up for vk 0x%x", vk)
-                        self._handle(vk, False)
+                    t_down = self._down.get(vk)
+                    if t_down is None:          # dropped by the resync of another key just now
+                        continue
+                    limit = HOLD_RESYNC_S if vk in hold_vks else RESYNC_S
+                    if now - t_down > limit and not w.is_vk_down(vk):
+                        log.warning("resync: missed key-up for vk 0x%x%s", vk, " (hold)" if vk in hold_vks else "")
+                        self._resyncing = True
+                        try:
+                            self._handle(vk, False)
+                        finally:
+                            self._resyncing = False
                 # 2) hotkey physically down but hook has seen nothing -> hook was probably dropped
                 phys = w.physical_modifiers_down()
                 held = self._held_mods()
