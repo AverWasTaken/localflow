@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
@@ -16,8 +17,13 @@ from .theme import (DARK_QSS, SURFACE, _dark_palette, _set_window_icon, btn, ena
 log = logging.getLogger(__name__)
 
 LAUNCH_DELAY_MS = 15_000            # first check after start
-RECHECK_MS = 24 * 3600 * 1000       # then once a day while running
-DEFER_MS = 60_000                   # launch-check prompt postponed while dictating / recording / in game mode
+TICK_MS = 10 * 60 * 1000            # then this timer compares the wall clock with the last check (sleep-proof)
+DEFAULT_INTERVAL_H = 4.0            # updates.check_interval_hours: hours between successful checks...
+MIN_INTERVAL_H = 1.0                # ...never less than this (GitHub allows 60 unauthenticated requests per hour)
+RETRY_S = 30 * 60                   # a failed check (offline, GitHub error) is retried after 30 min
+DEFER_MS = 60_000                   # the "update available" balloon waits while dictating / recording / in game mode
+NOTICE_TEXT = "Update available - click to install"     # overlay pill after a dictation (state "update")
+NOTICE_EVERY_S = 4 * 3600           # the pill notice for the same version at most this often
 
 
 class UpdateDialog(QDialog):
@@ -138,13 +144,20 @@ class UpdateController(QObject):
         self._cancel: Optional[threading.Event] = None
         self._state = "idle"                    # idle | downloading | waiting | installing
         self._installer = ""
-        self._pending: Optional[updater.UpdateInfo] = None      # launch-check offer waiting for a quiet moment
+        self._pending: Optional[updater.UpdateInfo] = None      # newest offerable version found (see pending())
+        self._clock = time.time                 # wall clock: a 4 h interval must survive sleep / hibernate
+        self._last_ok: Optional[float] = None   # wall time of the last successful check
+        self._last_fail: Optional[float] = None  # wall time of a failed check not yet followed by a good one
+        self._ballooned: set[str] = set()       # versions the tray balloon was shown for (once per version)
+        self._balloon_waiting = False
+        self._notice_ver = ""                   # version the pill notice was last shown for, and when
+        self._notice_at: Optional[float] = None
         self._wait_timer = QTimer(self)
         self._wait_timer.setInterval(1000)
         self._wait_timer.timeout.connect(self._install_when_free)
-        self._daily = QTimer(self)
-        self._daily.setInterval(RECHECK_MS)
-        self._daily.timeout.connect(lambda: self.check(manual=False))
+        self._ticker = QTimer(self)
+        self._ticker.setInterval(TICK_MS)
+        self._ticker.timeout.connect(self._tick)
         self._checked.connect(self._on_checked)
         self._progress.connect(self._on_progress)
         self._downloaded.connect(self._on_downloaded)
@@ -154,17 +167,49 @@ class UpdateController(QObject):
         return self._state != "idle"
 
     def start(self) -> None:
-        """Schedule the launch check and the daily re-check (both skipped while updates.check_on_launch is off)."""
-        QTimer.singleShot(LAUNCH_DELAY_MS, lambda: self.check(manual=False))
-        self._daily.start()
+        """Schedule the launch check and the periodic re-checks (all skipped while updates.check_on_launch is off)."""
+        QTimer.singleShot(LAUNCH_DELAY_MS, self._tick)
+        self._ticker.start()
         tray = getattr(self.app, "tray", None)
         if tray is not None:
-            tray.messageClicked.connect(self._raise)        # the "update available" balloon
+            tray.messageClicked.connect(self._balloon_clicked)     # the "update available" balloon
+        clicked = getattr(getattr(self.app, "overlay", None), "clicked", None)
+        if clicked is not None:
+            clicked.connect(self._pill_clicked)                     # the "update" pill (only clickable in that state)
+
+    # ----- periodic check -----
+    def interval_s(self) -> float:
+        """Seconds between successful background checks (updates.check_interval_hours, at least 1 h)."""
+        try:
+            h = float(self.cfg.get("updates.check_interval_hours", DEFAULT_INTERVAL_H))
+        except (TypeError, ValueError):
+            h = DEFAULT_INTERVAL_H
+        if h != h:      # NaN
+            h = DEFAULT_INTERVAL_H
+        return max(MIN_INTERVAL_H, h) * 3600.0
+
+    def _due(self) -> bool:
+        """A background check is due: never checked yet, the interval passed since the last good check, or 30 min
+        since a failed one. Wall-clock based, so a PC that slept through the time checks on the next tick."""
+        if not self.cfg.get("updates.check_on_launch", True) or self._checking or self.busy:
+            return False
+        if self._last_fail is not None:
+            since, wait = self._last_fail, RETRY_S
+        elif self._last_ok is not None:
+            since, wait = self._last_ok, self.interval_s()
+        else:
+            return True
+        elapsed = self._clock() - since
+        return elapsed < 0 or elapsed >= wait       # clock set back: check rather than wait for it to catch up
+
+    def _tick(self) -> None:
+        if self._due():
+            self.check(manual=False)
 
     # ----- check -----
     def check(self, manual: bool = False) -> None:
-        """Look for an update on a background thread. Manual checks always report back; launch checks only speak up
-        when there is something to offer."""
+        """Look for an update on a background thread (never more than one request at a time). Manual checks always
+        report back in the dialog; background checks only remember an offerable version (see pending())."""
         if not manual and not self.cfg.get("updates.check_on_launch", True):
             return
         if self.busy or (self.dialog is not None and self.dialog.isVisible() and self.info is not None):
@@ -193,11 +238,14 @@ class UpdateController(QObject):
         self._checking = False
         manual, self._manual_waiting = self._manual_waiting, False
         if err:
+            self._last_fail = self._clock()     # retried after RETRY_S, not after the full interval
             log.info("update check: %s", err)
             if manual:
                 self._show("error", err=f"Couldn't check for updates: {err}")
             return
+        self._last_ok, self._last_fail = self._clock(), None
         if info is None:
+            self._pending = None
             log.info("update check: %s is the latest version", updater.current_version())
             if manual:
                 self._show("latest")
@@ -206,34 +254,96 @@ class UpdateController(QObject):
         if not updater.should_offer(info, str(self.cfg.get("updates.skipped_version", "") or ""), manual):
             log.info("update check: %s was skipped by the user", info.version)
             return
-        self.info = info
+        self._pending = info
         if manual:
-            self._pending = None        # this offer replaces one a launch check is holding back
+            self.info = info
             self._show("offer", activate=True)
         else:
-            self._pending = info
-            self._offer_when_quiet()
+            self._balloon_when_quiet()      # no window pops up by itself: balloon, tray entry and the pill say it
+
+    def pending(self) -> Optional[updater.UpdateInfo]:
+        """The update a check found that is not skipped and not being installed (None = nothing to offer)."""
+        p = self._pending
+        if p is None or self.busy:
+            return None
+        if not updater.should_offer(p, str(self.cfg.get("updates.skipped_version", "") or "")):
+            return None
+        return p
 
     def _quiet(self) -> bool:
         return not (getattr(self.app, "game_active", False) or self.app.update_blocker())
 
-    def _offer_when_quiet(self) -> None:
-        """Launch check: don't pop a window up mid-dictation, mid-recording or over a game."""
-        if self._pending is None or self.busy:
-            return
-        skipped = str(self.cfg.get("updates.skipped_version", "") or "")
-        if not self.cfg.get("updates.check_on_launch", True) or not updater.should_offer(self._pending, skipped):
-            self._pending = None        # turned off or skipped while it waited
+    def _balloon_when_quiet(self) -> None:
+        """Background check found a version: tray balloon once per version, not mid-dictation or over a game."""
+        self._balloon_waiting = False
+        p = self.pending()
+        if p is None or p.version in self._ballooned or not self.cfg.get("updates.check_on_launch", True):
             return
         if not self._quiet():
-            QTimer.singleShot(DEFER_MS, self._offer_when_quiet)
+            self._balloon_waiting = True
+            QTimer.singleShot(DEFER_MS, self._balloon_when_quiet)
             return
-        self.info, self._pending = self._pending, None
-        self._show("offer", activate=False)
+        self._ballooned.add(p.version)
         tray = getattr(self.app, "tray", None)
         if tray is not None and QSystemTrayIcon.supportsMessages():
-            tray.showMessage("LocalFlow update", f"LocalFlow {self.info.version} is available.",
+            tray.showMessage("LocalFlow update", f"LocalFlow {p.version} is available. Click to update.",
                              QSystemTrayIcon.Information, 8000)
+
+    # ----- pill notice / tray entry -----
+    def notice_text(self) -> str:
+        """Text for the overlay "update" pill after a dictation, "" when it is not due: no offerable update,
+        automatic checks off, or already shown for this version less than NOTICE_EVERY_S ago."""
+        if not self.cfg.get("updates.check_on_launch", True):
+            return ""
+        p = self.pending()
+        if p is None:
+            return ""
+        if p.version == self._notice_ver and self._notice_at is not None:
+            elapsed = self._clock() - self._notice_at
+            if 0 <= elapsed < NOTICE_EVERY_S:
+                return ""
+        return NOTICE_TEXT
+
+    def notice_shown(self) -> None:
+        """The app put the notice on the pill: start the NOTICE_EVERY_S wait for this version."""
+        p = self.pending()
+        self._notice_ver = p.version if p is not None else ""
+        self._notice_at = self._clock()
+
+    def menu_text(self) -> str:
+        p = self.pending()
+        return f"Update to {p.version}..." if p is not None else "Check for updates..."
+
+    def menu_action(self) -> None:
+        """Tray entry: "Update to X..." opens the offer, "Check for updates..." checks now."""
+        if self.pending() is not None:
+            self.open_offer()
+        else:
+            self.check(manual=True)
+
+    def open_offer(self) -> None:
+        """Show the offer dialog for the pending update (pill / tray / balloon click). Nothing pending: check now."""
+        if self.busy:
+            self._raise()
+            return
+        p = self.pending()
+        if p is None:
+            self.check(manual=True)
+            return
+        self.info = p
+        self._show("offer", activate=True)
+
+    def _balloon_clicked(self) -> None:
+        if self.pending() is not None:
+            self.open_offer()
+        else:
+            self._raise()
+
+    def _pill_clicked(self) -> None:
+        ov = getattr(self.app, "overlay", None)
+        if ov is not None:
+            ov.set_state("hidden")
+        self.open_offer()
 
     # ----- dialog -----
     def _dialog(self) -> UpdateDialog:

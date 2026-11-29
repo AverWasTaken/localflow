@@ -2,6 +2,20 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- LocalFlow checks for updates every 4 hours while it runs instead of once a day, and a failed check (for example
+  while offline) is tried again after 30 minutes instead of the next day. A PC that was asleep checks soon after it
+  wakes up. Change how often with `updates.check_interval_hours` in the config file (at least 1 hour);
+  `updates.check_on_launch: false` still turns all automatic checks off.
+- An update found in the background no longer opens the "Update available" window by itself. Windows shows a
+  notification once per version, the tray menu entry reads "Update to x.y.z...", and after your next dictation the
+  pill says "Update available - click to install" for 5 seconds (at most once every 4 hours, never for a version you
+  skipped). Click the pill, the notification or the tray entry to open the update window. Checking by hand from
+  Settings > About still opens it right away.
+
 ## [1.4.0] - 2026-11-29
 
 ### Changed

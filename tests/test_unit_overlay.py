@@ -380,5 +380,187 @@ class OverlayAnswerCard(unittest.TestCase):
                 self.assertEqual(top.alpha(), 0)       # canvas above the resting pill stays transparent
 
 
+class _FakeUser32:
+    """Records the Win32 extended style the overlay sets (no real window calls)."""
+
+    def __init__(self):
+        self.ex = 0
+        self.pos_flags = []
+
+    def get(self, h, idx):
+        return self.ex
+
+    def set(self, h, idx, value):
+        self.ex = value
+        return 0
+
+    def pos(self, h, after, x, y, cx, cy, flags):
+        self.pos_flags.append(flags)
+        return 1
+
+
+NOTICE = "Update available - click to install"
+
+
+class OverlayUpdateState(unittest.TestCase):
+    """State "update": the only clickable state (click inside the pill -> ``clicked``), never activating."""
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    setUp = OverlayAnswerCard.setUp
+    tearDown = OverlayAnswerCard.tearDown
+    finish = OverlayAnswerCard.finish
+
+    def _mouse(self, kind, x, y, button=None):
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        button = Qt.LeftButton if button is None else button
+        t = {"press": QEvent.Type.MouseButtonPress, "release": QEvent.Type.MouseButtonRelease,
+             "move": QEvent.Type.MouseMove}[kind]
+        pt = QPointF(x, y)
+        ev = QMouseEvent(t, pt, pt, Qt.NoButton if kind == "move" else button,
+                         Qt.NoButton if kind == "release" else button, Qt.NoModifier)
+        {"press": self.ov.mousePressEvent, "release": self.ov.mouseReleaseEvent,
+         "move": self.ov.mouseMoveEvent}[kind](ev)
+
+    def _click(self, x, y, release_at=None, button=None):
+        self._mouse("press", x, y, button)
+        self._mouse("release", *(release_at or (x, y)), button=button)
+
+    def _center(self):
+        O = self.O
+        return O.CANVAS_W / 2.0, O.REST_Y + O.PILL_H / 2.0
+
+    def _clicks(self):
+        got = []
+        self.ov.clicked.connect(lambda: got.append(1))
+        return got
+
+    def test_update_is_a_valid_one_line_state(self):
+        from PySide6.QtCore import Qt
+        ov, O = self.ov, self.O
+        self.assertIn("update", O.VALID_STATES)
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        self.assertEqual((ov._mode, ov._text), ("update", NOTICE))
+        self.assertTrue(ov.isVisible())
+        self.assertLessEqual(ov._pw, O.MAX_PILL_W)
+        self.assertLessEqual(34.0 + ov._text_width(NOTICE) + 18.0, O.MAX_PILL_W)   # one line, not elided
+        self.assertEqual(ov._auto.interval(), int(O.UPDATE_SECS * 1000))
+        self.assertTrue(ov._auto.isActive())
+        img = ov.grab().toImage()
+        dpr = img.devicePixelRatio()
+        x, y = self._center()
+        self.assertGreater(img.pixelColor(int(x * dpr), int(y * dpr)).alpha(), 200)
+        ov._auto.timeout.emit()                     # hides after UPDATE_SECS
+        self.assertEqual(ov.current_state(), "hidden")
+        self.assertTrue(ov.testAttribute(Qt.WA_TransparentForMouseEvents))
+        self.finish()
+        self.assertFalse(ov.isVisible())
+
+    def test_click_through_off_only_in_update_state(self):
+        from PySide6.QtCore import Qt
+        ov = self.ov
+        self.assertTrue(ov.testAttribute(Qt.WA_TransparentForMouseEvents))
+        for state, text in (("recording", ""), ("handsfree", ""), ("processing", "Working…"),
+                            ("error", "Microphone not found"), ("info", "Paused"), ("loading", "Loading…"),
+                            ("update", NOTICE), ("answer", "Paris"), ("update", NOTICE), ("info", "Copied"),
+                            ("update", NOTICE), ("hidden", "")):
+            with self.subTest(state=state):
+                ov._apply_state(state, text)
+                upd = state == "update"
+                self.assertEqual(ov.testAttribute(Qt.WA_TransparentForMouseEvents), not upd)
+                self.assertEqual(ov._click_through, not upd)
+                self.assertEqual(ov.hasMouseTracking(), upd)
+                self.assertEqual(ov.focusPolicy(), Qt.NoFocus)
+                self.assertTrue(ov.testAttribute(Qt.WA_ShowWithoutActivating))
+                self.assertTrue(ov.windowFlags() & Qt.WindowDoesNotAcceptFocus)
+        self.finish()
+
+    def test_win32_styles_keep_noactivate_and_toggle_transparent(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        O, ov = self.O, self.ov
+        fake = _FakeUser32()
+        fake.ex = O._WS_EX_NOACTIVATE | O._WS_EX_TOOLWINDOW | O._WS_EX_TRANSPARENT | O._WS_EX_LAYERED
+        ov._u32 = fake
+        with mock.patch.object(O, "sys", SimpleNamespace(platform="win32")):
+            ov._apply_state("update", NOTICE)
+            self.assertFalse(fake.ex & O._WS_EX_TRANSPARENT)       # clicks reach the pill
+            self.assertTrue(fake.ex & O._WS_EX_NOACTIVATE)         # ...but never activate it
+            self.assertTrue(fake.ex & O._WS_EX_LAYERED)
+            ov._apply_state("info", "Copied")
+            self.assertTrue(fake.ex & O._WS_EX_TRANSPARENT)        # click-through again
+            self.assertTrue(fake.ex & O._WS_EX_NOACTIVATE)
+            ov._apply_state("update", NOTICE)
+            ov._apply_state("hidden", "")
+            self.assertTrue(fake.ex & O._WS_EX_TRANSPARENT)        # restored as soon as the hide starts
+        for flags in fake.pos_flags:
+            self.assertTrue(flags & O._SWP_NOACTIVATE)
+        self.finish()
+
+    def test_ex_style_helper(self):
+        O = self.O
+        for ex in (0, O._WS_EX_TRANSPARENT, 0x100):
+            on, off = O._ex_style(ex, True), O._ex_style(ex, False)
+            for v in (on, off):
+                self.assertTrue(v & O._WS_EX_NOACTIVATE and v & O._WS_EX_TOOLWINDOW and v & O._WS_EX_LAYERED)
+            self.assertTrue(on & O._WS_EX_TRANSPARENT)
+            self.assertFalse(off & O._WS_EX_TRANSPARENT)
+            self.assertEqual(off & 0x100, ex & 0x100)              # other bits left alone
+
+    def test_click_inside_pill_emits_clicked(self):
+        ov = self.ov
+        got = self._clicks()
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        x, y = self._center()
+        self._click(x, y)
+        self.assertEqual(got, [1])
+        r = ov._pill_rect()
+        self._click(r.left() + 4, r.center().y())                  # anywhere inside the pill
+        self.assertEqual(len(got), 2)
+
+    def test_clicks_outside_pill_or_other_states_ignored(self):
+        from PySide6.QtCore import Qt
+        ov, O = self.ov, self.O
+        got = self._clicks()
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        r = ov._pill_rect()
+        x, y = self._center()
+        self._click(4, 4)                                          # transparent canvas above the pill
+        self._click(r.left() - 6, y)                               # just left of the pill
+        self._click(x, r.top() - 4)                                # just above it
+        self._click(x, y, release_at=(4, 4))                       # pressed inside, released outside
+        self._click(x, y, button=Qt.RightButton)
+        self.assertEqual(got, [])
+        for state, text in (("info", "Paused"), ("recording", ""), ("error", "x")):
+            ov._apply_state(state, text)
+            self.finish()
+            self._click(x, y)
+        ov._apply_state("hidden", "")
+        self._click(x, y)
+        self.assertEqual(got, [])
+        self.assertLessEqual(r.width(), O.MAX_PILL_W)
+
+    def test_hand_cursor_over_pill_only(self):
+        from PySide6.QtCore import Qt
+        ov = self.ov
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        x, y = self._center()
+        self._mouse("move", x, y)
+        self.assertEqual(ov.cursor().shape(), Qt.PointingHandCursor)
+        self._mouse("move", 4, 4)
+        self.assertEqual(ov.cursor().shape(), Qt.ArrowCursor)
+        self._mouse("move", x, y)
+        ov._apply_state("info", "Paused")
+        self.assertFalse(ov.testAttribute(Qt.WA_SetCursor))        # cursor reset when the state ends
+        self.finish()
+
+
 if __name__ == "__main__":
     unittest.main()
