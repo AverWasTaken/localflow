@@ -2,16 +2,30 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.0] - 2026-11-29
 
 ### Changed
 
+- Startup is visible on screen, not only in the tray tooltip. While the speech model loads, the overlay shows a
+  "Loading speech model…" pill with a spinner ("Downloading speech model (first start only)…" when it has to be
+  fetched first). When it is done, a short "Ready - hold Ctrl+Alt to dictate" (your hotkey) replaces it. The same
+  pill shows while models reload after a game, after picking another speech model and while a new cleanup model
+  loads.
+- Dictating before the model is ready says so: the recording pill shows "Model loading…" and the processing pill
+  "Loading model…" instead of plain dots.
 - Faster start: the AI cleanup model now loads at the same time as the speech model instead of after it.
 - The Home page history no longer re-reads up to 200 entries every 3 seconds when nothing changed, and saving a
   dictation no longer scans the whole history table to trim old entries.
 
 ### Fixed
 
+- A failed start is shown on screen ("LocalFlow failed to start - see log") instead of only in the tray tooltip.
+- Switching the speech model in Settings: a failed load left the tray on "Reloading speech model..." and dictation
+  waited two minutes before saying "not ready". It now reports the failure right away.
+- Plugging in or switching a microphone, or resuming dictation, no longer sets the tray to "Ready" while the
+  model is still loading or after it failed.
+- Choosing the CPU for speech on purpose no longer shows the red "CPU (fallback)" tray state.
+- Pill text that fit exactly lost its last letter (for example "Model loadin…").
 - A microphone change from the tray and the mic watchdog could reopen the microphone at the same time, which could
   leave two streams feeding the same recording.
 - With a chosen microphone unplugged, LocalFlow restarted the audio system every 4.5 seconds (clearing the
@@ -103,6 +117,8 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 - Initial public release: push-to-talk dictation with faster-whisper and local LLM cleanup, per-app writing styles,
   streaming transcription, dictionary and snippets.
 
+[1.4.0]: https://github.com/AverWasTaken/localflow/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/AverWasTaken/localflow/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AverWasTaken/localflow/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/AverWasTaken/localflow/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/AverWasTaken/localflow/releases/tag/v1.1.0
