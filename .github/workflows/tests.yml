@@ -1,0 +1,40 @@
+name: Unit tests
+
+# Runs the offline unit tests (no GPU, microphone or real window needed) on every pull request and on main.
+# Same command as CONTRIBUTING.md: python -m unittest discover -s tests -p "test_unit_*.py"
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python packages
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -p "test_unit_*.py"
