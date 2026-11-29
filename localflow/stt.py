@@ -113,6 +113,7 @@ class Transcriber:
         self.ready = False
         self.error: Optional[str] = None
         self.load_ms = 0
+        self.on_stage = None        # optional callback(text): "Downloading speech model ..." / "Loading speech model ..."
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ loading
@@ -144,6 +145,21 @@ class Transcriber:
             return snapshot_download(repo, local_files_only=True), True
         except Exception:
             return repo, False   # let faster-whisper download it
+
+    def _stage(self, text: str) -> None:
+        cb = self.on_stage
+        if cb is not None:
+            try:
+                cb(text)
+            except Exception:
+                log.debug("on_stage callback failed", exc_info=True)
+
+    def _resolve_staged(self, name: str) -> str:
+        """_resolve + tell the UI whether this is a (possibly long, first run) download or a load from disk."""
+        path, local = self._resolve(name)
+        log.info("speech model %s: %s", name, "loading from disk" if local else "not cached - downloading")
+        self._stage("Loading speech model..." if local else "Downloading speech model (first start only)...")
+        return path
 
     def _install(self, model, device: str, compute: str, name: str) -> None:
         with self._lock:
@@ -182,7 +198,7 @@ class Transcriber:
             if device == "cuda" and _cuda_device_count() == 0:
                 # skip straight to the CPU model instead of downloading the big GPU model just to fail on it
                 raise RuntimeError("no CUDA device available")
-            path, _ = self._resolve(name)
+            path = self._resolve_staged(name)
             extra = {"cpu_threads": int(cpu_threads)} if cpu_threads else {}
             model = WhisperModel(path, device=device, compute_type=compute, **extra)
             self._warmup(model)
@@ -194,7 +210,7 @@ class Transcriber:
                       type(e).__name__, e, st.get("cpu_fallback_model", "small.en"))
             self.error = f"{type(e).__name__}: {e}"
             fb = st.get("cpu_fallback_model", "small.en")
-            path, _ = self._resolve(fb)
+            path = self._resolve_staged(fb)
             model = WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=8)
             self._warmup(model)
             self._install(model, "cpu", "int8", fb)
