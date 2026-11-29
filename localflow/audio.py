@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 TARGET_SR = 16000
 DEFAULT_POLL_S = 3.0      # how often to check whether the Windows default recording device changed
+SCAN_MIN_S, SCAN_MAX_S = 4.0, 60.0   # configured mic missing: re-scan interval (doubles while it stays missing)
 
 
 # ----------------------------------------------------------------------------- device helpers
@@ -127,6 +128,8 @@ class AudioInput:
         self.on_level = on_level
         self._stream: Optional[sd.InputStream] = None
         self._lock = threading.RLock()
+        self._reopen_lock = threading.RLock()  # one close / PortAudio re-init / open at a time (tray vs watchdog)
+        self._scan_every = SCAN_MIN_S         # preferred mic missing: re-scan interval, backs off to SCAN_MAX_S
         self._preroll: collections.deque = collections.deque()
         self._preroll_samples = 0
         self._rec: Optional[list[np.ndarray]] = None
@@ -176,11 +179,18 @@ class AudioInput:
                                         latency="low")
                 stream.start()
                 with self._lock:
+                    old = self._stream if self._stream is not stream else None
                     self._stream, self._sr, self._ch = stream, sr, ch
                     self.device, self.device_name = dev, name
                     self._preroll.clear()
                     self._preroll_samples = 0
                     self._last_cb = time.monotonic()
+                if old is not None:     # never leave a second live stream feeding _callback
+                    try:
+                        old.abort(ignore_errors=True)
+                        old.close(ignore_errors=True)
+                    except Exception:
+                        pass
                 log.info("microphone: %s [%s] %d Hz x%d ch (%s)", name,
                          dev["hostapi"] if dev else "default", sr, ch, why)
                 return True
@@ -217,19 +227,22 @@ class AudioInput:
             recording = self._rec is not None
         if recording:
             return
-        self._close()
-        if self.keep_open:
-            self._refresh_and_open()
-        else:
-            self._default_id = devwatch.default_capture_id()
-            self._reinit_portaudio()
+        self._scan_every = SCAN_MIN_S       # mic picked / replugged: look for the configured one promptly again
+        with self._reopen_lock:
+            self._close()
+            if self.keep_open:
+                self._refresh_and_open()
+            else:
+                self._default_id = devwatch.default_capture_id()
+                self._reinit_portaudio()
 
     def _refresh_and_open(self) -> bool:
         """Re-enumerate devices, then open the stream. The default endpoint id is read BEFORE the re-init so a
         default change that lands in between is noticed by the next poll instead of being missed."""
-        self._default_id = devwatch.default_capture_id()
-        self._reinit_portaudio()
-        return self._open()
+        with self._reopen_lock:
+            self._default_id = devwatch.default_capture_id()
+            self._reinit_portaudio()
+            return self._open()
 
     @staticmethod
     def _reinit_portaudio() -> None:
@@ -261,7 +274,7 @@ class AudioInput:
                             self.on_device_change(self.device_name)
                         continue
                 dead = s is None or not s.active or (now - self._last_cb > 2.0)
-                want_scan = (not self.preferred_found) and (now - self._last_enum > 4.0)
+                want_scan = (not self.preferred_found) and (now - self._last_enum > self._scan_every)
                 if dead:
                     log.warning("microphone stream lost - re-opening")
                     self.reopen()
@@ -291,10 +304,14 @@ class AudioInput:
         with self._lock:
             if self._rec is not None:
                 return
-        self._close()
-        self._refresh_and_open()
+        with self._reopen_lock:
+            self._close()
+            self._refresh_and_open()
         if self.preferred_found:
+            self._scan_every = SCAN_MIN_S
             log.info("preferred microphone is back")
+        else:   # each scan restarts the stream (drops the pre-roll): back off while the mic stays unplugged
+            self._scan_every = min(SCAN_MAX_S, self._scan_every * 2)
 
     # --- audio callback
     def _callback(self, indata, frames, time_info, status) -> None:

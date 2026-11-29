@@ -206,7 +206,7 @@ class StreamSession:
         self.para_pause_ms = int(sc.get("paragraph_pause_ms", 900))
 
         dic = cfg.get("dictionary", {}) or {}
-        self.words = [w for w in dic.get("words", []) if w.strip()]
+        self.words = [str(w) for w in dic.get("words", []) if str(w).strip()]   # a hand-edited number must not crash
         self.repl = dic.get("replacements", {}) or {}
         self.sd = styles.get_style(cfg, ctx.style)
         self.paragraphs = bool(self.sd.get("paragraphs", False)) and self.para_pause_ms > 0
@@ -227,7 +227,6 @@ class StreamSession:
         # VAD state
         self._vad = None
         self._vad_pos = 0
-        self._probs = np.zeros(0, np.float32)
         self._flags = np.zeros(0, bool)
         self._in_speech = False
         self._cut = 0                       # sample where the current (unfinalized) segment starts
@@ -343,7 +342,6 @@ class StreamSession:
         self._vad_pos = n
         p = self._vad.push(new)
         if p.size:
-            self._probs = np.concatenate([self._probs, p])
             flags = np.empty(p.size, bool)
             st = self._in_speech
             for i, v in enumerate(p):           # hysteresis: on at >=0.5, off below 0.35

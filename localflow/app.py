@@ -317,6 +317,11 @@ class LocalFlowApp:
                 log.exception("controller error on %s", ev)
                 self._recording = False
                 self.outmute.release()
+                try:        # stop capturing too, or the mic buffer keeps growing until the next dictation
+                    self._drop_session()
+                    self.audio.cancel()
+                except Exception:
+                    log.debug("cleanup after controller error failed", exc_info=True)
                 if was_rec or self._rec_id != rid_before:
                     self._fg_end(self._rec_id)
                 self._ov("hidden")
@@ -545,6 +550,11 @@ class LocalFlowApp:
             self._ov("error", "Transcription failed")
             self._snd("error")
         finally:
+            if session is not None:     # dropped before pipeline.finish (model not ready, error): stop its threads
+                try:
+                    session.cancel()
+                except Exception:
+                    log.debug("stream session cancel failed", exc_info=True)
             self._fg_end(rid)
 
     # ------------------------------------------------------------------ command mode
@@ -991,6 +1001,12 @@ class LocalFlowApp:
                     self._set_status(self._game_text(), "game")
                     log.info("READY (game mode): stt=%s/%s", self.stt.model_name, self.stt.device)
                     return
+                # llama-server is a separate process: start it now so it loads alongside Whisper instead of after it
+                # (a cleanup model that still has to be downloaded starts after the speech model, as before)
+                downloading = bool(self.cfg.get("cleanup.enabled", True)) and \
+                    self._missing_download(self.cfg.get("cleanup.model_path", "")) is not None
+                if not downloading:
+                    self.cleaner.start()
                 self._set_status(f"Loading speech model...", "busy")
                 self.stt.load()
                 try:   # load the VAD used for chunked transcription now, not on the first long dictation
@@ -998,7 +1014,7 @@ class LocalFlowApp:
                     get_vad_model()
                 except Exception:
                     log.exception("VAD preload failed")
-                if not self._ensure_cleanup_model():    # still downloading: its completion starts the server
+                if downloading and not self._ensure_cleanup_model():    # download: its completion starts the server
                     self.cleaner.start()
                 dev, mname, comp = self.stt.device, self.stt.model_name, self.stt.compute
             gpu = "GPU" if dev == "cuda" else "CPU (fallback)"

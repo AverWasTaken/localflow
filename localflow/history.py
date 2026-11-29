@@ -85,8 +85,9 @@ class History:
     def _prune(self, c: sqlite3.Connection) -> None:
         if self.retention_days and float(self.retention_days) > 0:
             c.execute("DELETE FROM history WHERE ts < ?", (time.time() - float(self.retention_days) * 86400,))
-        c.execute("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)",
-                  (int(self.max_entries),))
+        # rows older than the newest max_entries: one rowid range delete (NOT IN (...) scanned the table on every add)
+        c.execute("DELETE FROM history WHERE id <= (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                  (max(0, int(self.max_entries)),))
 
     def set_limits(self, max_entries: int, retention_days: float) -> None:
         """Apply changed history.max_entries / history.retention_days now (prunes immediately)."""
@@ -168,6 +169,10 @@ class History:
             "dictations": int(sum(r["dictations"] for r in rows)),
             "commands": int(sum(r["commands"] for r in rows)),
         }
+
+    def version(self) -> tuple:
+        """Cheap change marker for UI polling: (newest id, row count). Rows are only added and deleted, never edited."""
+        return tuple(self._run(lambda c: c.execute("SELECT max(id), count(*) FROM history").fetchone()))
 
     def list(self, limit: int = 200, search: str = "") -> list[dict]:
         """Newest first. Row keys: id, ts (epoch s), app, raw, cleaned, duration_s, stt_ms, cleanup_ms, total_ms,

@@ -49,7 +49,7 @@ class Pipeline:
             r.update(status="discard", reason="silence")
             return r
         dic = cfg.get("dictionary", {})
-        words = [w for w in dic.get("words", []) if w.strip()]
+        words = [str(w) for w in dic.get("words", []) if str(w).strip()]    # a hand-edited number must not crash
         snippets = cfg.get("snippets", {})
         abbr = cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS)
 

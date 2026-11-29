@@ -2,6 +2,27 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- Faster start: the AI cleanup model now loads at the same time as the speech model instead of after it.
+- The Home page history no longer re-reads up to 200 entries every 3 seconds when nothing changed, and saving a
+  dictation no longer scans the whole history table to trim old entries.
+
+### Fixed
+
+- A microphone change from the tray and the mic watchdog could reopen the microphone at the same time, which could
+  leave two streams feeding the same recording.
+- With a chosen microphone unplugged, LocalFlow restarted the audio system every 4.5 seconds (clearing the
+  pre-roll, so the first words of a dictation could be lost). It now checks less often while the mic stays missing.
+- Streaming transcription threads were left running when a dictation was dropped before it finished (for example
+  while the speech model was still loading).
+- An internal error while starting a recording left the microphone capturing into memory until the next dictation.
+- A setting change was not applied if `config.json` could not be saved (for example while another program had it
+  open). It now applies and the failed save is logged.
+- A number in the custom dictionary (hand-edited config) made every dictation fail.
+
 ## [1.3.0] - 2026-11-24
 
 ### Added
