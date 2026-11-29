@@ -105,7 +105,7 @@ Run the setup again and it continues where it stopped. Running a newer setup ove
 LocalFlow checks for new releases by itself: about 15 seconds after it starts, then every 4 hours while it runs (a
 failed check, for example while offline, is tried again after 30 minutes). When it finds one, Windows shows a
 notification, the tray menu entry reads **Update to x.y.z...**, and after your next dictation the pill says "Update
-available - click to install" for a few seconds (at most once every 4 hours). Click the pill, the notification or the
+x.y.z available - click to view" for a few seconds (at most once every 4 hours). Click the pill, the notification or the
 tray entry, then **Download and install**: it downloads the new setup, closes, installs the update and starts again.
 **Skip this version** stops the reminders for that version. You can also check by hand from the tray (**Check for
 updates...**) or Settings > About. In `config.json`, `updates.check_interval_hours` (default 4, at least 1) sets how

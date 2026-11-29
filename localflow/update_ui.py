@@ -22,7 +22,8 @@ DEFAULT_INTERVAL_H = 4.0            # updates.check_interval_hours: hours betwee
 MIN_INTERVAL_H = 1.0                # ...never less than this (GitHub allows 60 unauthenticated requests per hour)
 RETRY_S = 30 * 60                   # a failed check (offline, GitHub error) is retried after 30 min
 DEFER_MS = 60_000                   # the "update available" balloon waits while dictating / recording / in game mode
-NOTICE_TEXT = "Update available - click to install"     # overlay pill after a dictation (state "update")
+# overlay pill after a dictation (state "update"). The click opens the offer window, it does not install: "view"
+NOTICE_FMT = "Update {version} available - click to view"
 NOTICE_EVERY_S = 4 * 3600           # the pill notice for the same version at most this often
 
 
@@ -302,7 +303,7 @@ class UpdateController(QObject):
             elapsed = self._clock() - self._notice_at
             if 0 <= elapsed < NOTICE_EVERY_S:
                 return ""
-        return NOTICE_TEXT
+        return NOTICE_FMT.format(version=p.version)
 
     def notice_shown(self) -> None:
         """The app put the notice on the pill: start the NOTICE_EVERY_S wait for this version."""

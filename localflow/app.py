@@ -973,7 +973,7 @@ class LocalFlowApp:
         self._flush_toasts()
 
     def _update_notice(self, until: float = 0.0) -> None:
-        """Main thread, after a dictation / command finished: "Update available - click to install" on the pill
+        """Main thread, after a dictation / command finished: "Update 1.5.0 available - click to view" on the pill
         when update_ui says it is due (pending update, not skipped, checks on, not shown in the last 4 h). Only on
         a free pill: same rules as _flush_toasts, and any toast (an error above all) goes first. A short info pill
         ("Copied to clipboard") is waited out for up to UPDATE_NOTICE_WAIT_S; otherwise it waits for the next one."""

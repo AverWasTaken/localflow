@@ -473,7 +473,7 @@ class StartupStatus(unittest.TestCase):
         self.assertEqual(self.app._status, "Speech model failed to load - see log")
 
 
-NOTICE = "Update available - click to install"
+NOTICE = "Update 9.9.9 available - click to view"
 
 
 class FakeUpdates:
@@ -494,7 +494,7 @@ class FakeUpdates:
 
 
 class UpdateNotice(unittest.TestCase):
-    """After a dictation / command: "Update available - click to install" on the pill, only when it is free."""
+    """After a dictation / command: "Update 9.9.9 available - click to view" on the pill, only when it is free."""
     setUp = AppWiring.setUp
     tearDown = AppWiring.tearDown
 

@@ -399,7 +399,7 @@ class _FakeUser32:
         return 1
 
 
-NOTICE = "Update available - click to install"
+NOTICE = "Update 10.20.30 available - click to view"
 
 
 class OverlayUpdateState(unittest.TestCase):
@@ -560,6 +560,53 @@ class OverlayUpdateState(unittest.TestCase):
         ov._apply_state("info", "Paused")
         self.assertEqual(ov.cursor().shape(), Qt.ArrowCursor)      # cursor reset when the state ends
         self.finish()
+
+    def test_never_hides_under_the_cursor(self):
+        ov, O = self.ov, self.O
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        self.assertTrue(ov._auto.isActive())
+        x, y = self._center()
+        self._mouse("move", x, y)                   # cursor on the pill: the 5 s stop counting
+        self.assertTrue(ov._hover)
+        self.assertFalse(ov._auto.isActive())
+        self.assertEqual(ov.current_state(), "update")
+        self._mouse("move", 4, 4)                   # left the pill: hides 1.5 s later
+        self.assertFalse(ov._hover)
+        self.assertTrue(ov._auto.isActive())
+        self.assertEqual(ov._auto.interval(), int(O.UPDATE_LEAVE_SECS * 1000))
+        self._mouse("move", x, y)                   # back on it: waits again
+        self.assertFalse(ov._auto.isActive())
+        from PySide6.QtCore import QEvent
+        ov.leaveEvent(QEvent(QEvent.Type.Leave))    # cursor left the window altogether
+        self.assertFalse(ov._hover)
+        self.assertTrue(ov._auto.isActive())
+        ov._auto.timeout.emit()
+        self.assertEqual(ov.current_state(), "hidden")
+
+    def test_hover_ends_with_the_state_and_other_states_keep_their_timer(self):
+        ov, O = self.ov, self.O
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        x, y = self._center()
+        self._mouse("move", x, y)
+        self.assertTrue(ov._hover)
+        ov._apply_state("info", "Paused")           # replaced while hovered: info keeps its own auto-hide
+        self.assertFalse(ov._hover)
+        self.assertTrue(ov._auto.isActive())
+        self.assertEqual(ov._auto.interval(), int(O.INFO_SECS * 1000))
+        self._mouse("move", x, y)                   # click-through again: moves change nothing
+        self.assertFalse(ov._hover)
+        self.assertTrue(ov._auto.isActive())
+        self.finish()
+
+    def test_hover_border_paints(self):
+        ov = self.ov
+        ov._apply_state("update", NOTICE)
+        self.finish()
+        x, y = self._center()
+        self._mouse("move", x, y)
+        self.assertFalse(ov.grab().toImage().isNull())
 
 
 if __name__ == "__main__":

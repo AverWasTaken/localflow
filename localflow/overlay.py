@@ -64,7 +64,8 @@ WIDTHS = {"recording": 150.0, "handsfree": 178.0, "processing": 86.0}
 LABEL_MAX_W = 150.0      # style label inside the recording pill ("casual · Discord")
 ERROR_SECS = 2.5
 INFO_SECS = 1.8
-UPDATE_SECS = 5.0        # "update" pill (clickable) hides after this
+UPDATE_SECS = 5.0        # "update" pill (clickable) hides after this...
+UPDATE_LEAVE_SECS = 1.5  # ...but never under the cursor: it waits, then hides this long after the cursor left
 LOADING_MAX_SECS = 300   # "loading" stays until replaced; this only stops a pill that was never replaced
 
 # win32 extended styles
@@ -178,6 +179,7 @@ class Overlay(QWidget):
         self._u32 = None
         self._click_through = True     # False only while the "update" pill shows (see _set_click_through)
         self._press_in = False
+        self._hover = False            # cursor over the clickable "update" pill
 
         self._font = QFont("Segoe UI Variable Text")
         self._font.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Arial"])
@@ -299,6 +301,7 @@ class Overlay(QWidget):
             return
         self._click_through = on
         self._press_in = False
+        self._hover = False
         self.setAttribute(Qt.WA_TransparentForMouseEvents, on)
         self.setMouseTracking(not on)       # hand cursor only over the pill (mouseMoveEvent)
         if on:
@@ -311,10 +314,30 @@ class Overlay(QWidget):
     def _clickable_at(self, pos) -> bool:
         return not self._click_through and self._state == "update" and self._pill_rect().contains(QPointF(pos))
 
+    def _set_hover(self, over: bool) -> None:
+        """Cursor entered / left the clickable pill: it never hides under the cursor (the 5 s could run out just
+        as the mouse gets there), and hides UPDATE_LEAVE_SECS after the cursor left."""
+        if over == self._hover:
+            return
+        self._hover = over
+        if self._state == "update":
+            if over:
+                self._auto.stop()
+            else:
+                self._auto.start(int(UPDATE_LEAVE_SECS * 1000))
+        self.update()                       # hover border
+
     def mouseMoveEvent(self, e) -> None:
         if self._click_through:
             return super().mouseMoveEvent(e)
-        self.setCursor(Qt.PointingHandCursor if self._clickable_at(e.position()) else Qt.ArrowCursor)
+        over = self._clickable_at(e.position())
+        self.setCursor(Qt.PointingHandCursor if over else Qt.ArrowCursor)
+        self._set_hover(over)
+
+    def leaveEvent(self, e) -> None:
+        if not self._click_through:
+            self._set_hover(False)
+        super().leaveEvent(e)
 
     def mousePressEvent(self, e) -> None:
         self._press_in = e.button() == Qt.LeftButton and self._clickable_at(e.position())
@@ -771,6 +794,9 @@ class Overlay(QWidget):
             top, bot, border = QColor(24, 31, 46, 240), QColor(17, 21, 32, 240), QColor(122, 170, 255, 95)
         else:
             top, bot, border = QColor(32, 33, 37, 238), QColor(22, 23, 26, 238), QColor(255, 255, 255, 36)
+        if mode == "update" and self._hover:        # clickable: the border lights up under the cursor
+            border = QColor(ACCENT_C)
+            border.setAlpha(115)
         g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         g.setColorAt(0, top)
         g.setColorAt(1, bot)
@@ -994,7 +1020,7 @@ if __name__ == "__main__":
     ov = Overlay()
     seq = [("recording", ""), ("handsfree", ""), ("processing", ""), ("error", "Microphone not found"),
            ("loading", "Loading speech model…"), ("info", "Ready - hold Ctrl+Alt to dictate"),
-           ("info", "Paused"), ("update", "Update available - click to install"),
+           ("info", "Paused"), ("update", "Update 1.5.0 available - click to view"),
            ("recording", "Command"), ("processing", "Working…"),
            ("answer", "How many hours is it from 7:30am to 5pm?", "9 hours 30 minutes (9.5 hours)"),
            ("answer", "Who wrote Pride and Prejudice?",

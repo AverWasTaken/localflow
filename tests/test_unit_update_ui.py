@@ -351,16 +351,17 @@ class UpdateControllerTests(unittest.TestCase):
     def test_notice_throttle(self):
         self.assertEqual(self.ctl.notice_text(), "")        # nothing pending
         self._check(False, INFO)
-        self.assertEqual(self.ctl.notice_text(), update_ui.NOTICE_TEXT)     # first dictation after it was found
+        text = "Update 9.9.9 available - click to view"     # the version, and "view": the click opens the offer
+        self.assertEqual(self.ctl.notice_text(), text)      # first dictation after it was found
         self.ctl.notice_shown()
         self.assertEqual(self.ctl.notice_text(), "")
         self.now[0] += update_ui.NOTICE_EVERY_S - 1
         self.assertEqual(self.ctl.notice_text(), "")
         self.now[0] += 1
-        self.assertEqual(self.ctl.notice_text(), update_ui.NOTICE_TEXT)     # then at most once every 4 h
+        self.assertEqual(self.ctl.notice_text(), text)      # then at most once every 4 h
         self.ctl.notice_shown()
         self._check(False, NEWER)
-        self.assertEqual(self.ctl.notice_text(), update_ui.NOTICE_TEXT)     # a newer version: shown again
+        self.assertEqual(self.ctl.notice_text(), "Update 9.9.10 available - click to view")  # newer: shown again
         self.ctl.notice_shown()
         self.assertEqual(update_ui.NOTICE_EVERY_S, 4 * H)
 
@@ -372,7 +373,7 @@ class UpdateControllerTests(unittest.TestCase):
         self.ctl._state = "downloading"                     # already being installed
         self.assertEqual(self.ctl.notice_text(), "")
         self.ctl._state = "idle"
-        self.assertEqual(self.ctl.notice_text(), update_ui.NOTICE_TEXT)
+        self.assertEqual(self.ctl.notice_text(), update_ui.NOTICE_FMT.format(version="9.9.9"))
         self.now[0] += 5 * H
         self._check(False, None)                            # the release is gone / we are up to date
         self.assertIsNone(self.ctl.pending())
