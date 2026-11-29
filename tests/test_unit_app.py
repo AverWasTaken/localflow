@@ -386,5 +386,92 @@ class TranscriptsWiring(unittest.TestCase):
         self.assertIn("neutral", names)
 
 
+
+class StartupStatus(unittest.TestCase):
+    """The startup / reload state is shown on the overlay pill, not only in the tray tooltip."""
+    setUp = AppWiring.setUp
+    tearDown = AppWiring.tearDown
+
+    def _stt_loading(self):
+        stt = self.app.stt
+        stt.ready, stt.model_name, stt.compute = False, "?", "?"
+        stages = []
+
+        def load(**kw):
+            stt.on_stage("Downloading speech model (first start only)...")
+            stages.append(self.app.overlay.calls[-1])
+            stt.ready, stt.device, stt.model_name = True, "cuda", "large-v3-turbo"
+        stt.load = load
+        self.app.cleaner.start = lambda: None
+        self.app._ensure_cleanup_model = lambda: False
+        self.app.tts = SimpleNamespace(start=lambda: None)
+        return stages
+
+    def test_boot_shows_loading_then_ready_with_hotkey(self):
+        stages = self._stt_loading()
+        self.app._boot()
+        calls = self.app.overlay.calls
+        self.assertEqual(calls[0], ("loading", "Loading speech model…"))
+        self.assertEqual(stages, [("loading", "Downloading speech model (first start only)…")])
+        self.assertEqual(calls[-1], ("info", "Ready - hold Ctrl+Alt to dictate"))
+        self.assertTrue(self.app._status.startswith("Ready - large-v3-turbo on GPU"))
+        self.assertEqual(self.app._loading_msg, "")
+
+    def test_boot_keeps_the_recording_pill(self):
+        self._stt_loading()
+        self.app._recording = True                  # the user started talking before the model was there
+        self.app._boot()
+        self.assertEqual([c for c in self.app.overlay.calls if c[0] in ("loading", "info")], [])
+
+    def test_boot_failure_is_shown_not_only_in_the_tray(self):
+        toasts = []
+        self.app.bridge.toast.connect(lambda st, t: toasts.append((st, t)))
+        self.app.stt.ready = False
+
+        def boom(**kw):
+            raise RuntimeError("no model")
+        self.app.stt.load = boom
+        self.app._boot()
+        self.assertEqual(toasts, [("error", "LocalFlow failed to start - see log")])
+        self.app._refresh_ready_status()            # a mic change later must not claim "Loading" / "Ready"
+        self.assertEqual(self.app._status, "Startup failed - see log")
+
+    def test_mic_change_mid_boot_does_not_claim_ready(self):
+        self.app.stt.ready = False
+        self.app._show_loading("Loading speech model...")
+        self.app.audio.on_device_change("USB mic")
+        self.assertEqual(self.app._status, "Loading speech model...")
+
+    def test_recording_while_loading_says_so(self):
+        self.app.stt.ready = False
+        self.assertEqual(self.app._rec_label(), "Model loading…")
+        self.app.stt.ready = True
+        self.assertNotEqual(self.app._rec_label(), "Model loading…")
+
+    def test_cpu_chosen_on_purpose_is_not_a_fallback(self):
+        stt = self.app.stt
+        stt.ready, stt.device, stt.model_name = True, "cpu", "small.en"
+        self.assertEqual(self.app._ready_status()[1], "error")             # GPU configured, CPU running
+        self.app.cfg.set("stt.device", "cpu", save=False)
+        text, icon = self.app._ready_status()
+        self.assertEqual(icon, "ready")
+        self.assertIn("on CPU -", text)
+
+    def test_speech_reload_failure_is_reported(self):
+        toasts = []
+        self.app.bridge.toast.connect(lambda st, t: toasts.append((st, t)))
+        self.app.stt.ready = True
+
+        def boom(**kw):
+            raise RuntimeError("bad model")
+        self.app.stt.load = boom
+        self.app.cfg.set("stt.model", "nope", save=False)
+        self.app._apply_config(lambda *path: path == ("stt", "model"))
+        self.assertEqual(self.app._status, "Speech model failed to load - see log")
+        self.assertEqual(toasts, [("error", "Speech model failed to load - see log")])
+        self.app.audio.on_device_change("USB mic")          # stays an error, not "Loading..."
+        self.assertEqual(self.app._status, "Speech model failed to load - see log")
+
+
 if __name__ == "__main__":
     unittest.main()

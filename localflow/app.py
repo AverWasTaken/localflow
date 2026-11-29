@@ -33,6 +33,7 @@ from .pipeline import Pipeline
 from .streaming import StreamSession
 from .stt import ModelUnloaded, Transcriber
 from .tts import TtsManager
+from .uifmt import fmt_chord
 
 try:    # transcripts / meeting recorder: optional, dictation keeps working if their deps are missing
     from .jobs import JobError, TranscriptService
@@ -129,8 +130,9 @@ class LocalFlowApp:
         self.bridge = Bridge()
         self.overlay = Overlay()
         self.audio = AudioInput(self.cfg, on_level=self._on_level)
-        self.audio.on_device_change = lambda name: self._set_status(f"Ready - mic: {name}", "ready")
+        self.audio.on_device_change = lambda name: self._refresh_ready_status()
         self.stt = Transcriber(self.cfg)
+        self.stt.on_stage = self._on_stt_stage      # "Downloading / Loading speech model ..." on the pill + tray
         self.cleaner = Cleaner(self.cfg)
         self.downloads = modeldl.ModelDownloader()     # the default cleanup model is fetched on first start
         self._dl_pct = -1
@@ -165,6 +167,8 @@ class LocalFlowApp:
         self.tray: Optional[QSystemTrayIcon] = None
         self._status = "Starting..."
         self._ready = False
+        self._fail_status = ""          # tray text of a failed speech-model load ("" = none); kept until a load works
+        self._loading_msg = ""          # set while a model (re)load shows the "loading" pill; "" = none showing
         self.last_result: dict = {}
         self.last_text = ""            # last successfully inserted non-empty text (dictation or command) or answer
         self._answer_until = 0.0       # monotonic time the overlay answer card hides; toasts wait until then
@@ -412,6 +416,8 @@ class LocalFlowApp:
         return self._style.label if self.cfg.get("auto_style", True) else ""
 
     def _rec_label(self) -> str:
+        if not self.stt.ready and not self.game_active:     # the dictation waits for the model after release
+            return "Model loading…"
         return "Command" if self._mode == "command" else self._style_label()
 
     def _show_recording(self, rid: int) -> None:
@@ -501,6 +507,8 @@ class LocalFlowApp:
     def _wait_stt(self) -> bool:
         """Wait (up to 2 min) for the speech model. False = job dropped (overlay already updated)."""
         waited = 0.0
+        if not self.stt.ready and not self._game_blocks():
+            self._ov("processing", "Loading model…")       # not just dots: say why this one takes longer
         while not self.stt.ready and waited < 120 and not self._shutdown.is_set() and not self._game_blocks():
             time.sleep(0.25)
             waited += 0.25
@@ -991,7 +999,7 @@ class LocalFlowApp:
                     self._set_status(self._game_text(), "game")
                     log.info("READY (game mode): stt=%s/%s", self.stt.model_name, self.stt.device)
                     return
-                self._set_status(f"Loading speech model...", "busy")
+                self._show_loading("Loading speech model...")
                 self.stt.load()
                 try:   # load the VAD used for chunked transcription now, not on the first long dictation
                     from faster_whisper.vad import get_vad_model
@@ -1001,19 +1009,22 @@ class LocalFlowApp:
                 if not self._ensure_cleanup_model():    # still downloading: its completion starts the server
                     self.cleaner.start()
                 dev, mname, comp = self.stt.device, self.stt.model_name, self.stt.compute
-            gpu = "GPU" if dev == "cuda" else "CPU (fallback)"
             mic = self.audio.device_name
             self._ready = True
             if not self.game_active:        # a game may have started while the models were loading
-                self._set_status(f"Ready - {mname} on {gpu} - mic: {mic}", "ready" if dev == "cuda" else "error")
-                if dev != "cuda":
-                    self._ov("error", "GPU unavailable - using CPU")
+                self._set_status(*self._ready_status())
+                if self._cpu_fallback():
+                    self._end_loading("error", "GPU unavailable - using CPU")
+                else:
+                    self._end_loading("info", f"Ready - hold {self._hotkey_name()} to dictate")
             log.info("READY: stt=%s/%s/%s mic=%s", mname, dev, comp, mic)
             if not self.game_active:        # spoken answers: after the dictation models, never under a game
                 self.tts.start()
         except Exception:
             log.exception("boot failed")
-            self._set_status("Startup failed - see log", "error")
+            self._fail_status = "Startup failed - see log"
+            self._set_status(self._fail_status, "error")
+            self._end_loading("error", "LocalFlow failed to start - see log", force=True)
 
     # ------------------------------------------------------------------ game mode
     def _game_text(self) -> str:
@@ -1035,6 +1046,9 @@ class LocalFlowApp:
             t0 = time.perf_counter()
             self.game_active = True
             self._game_ui = True
+            if self._loading_msg:           # game came back mid-reload: never leave the loading pill over it
+                self._loading_msg = ""
+                self._ov("hidden")
             self.outmute.release(wait=0)
             self.tts.shutdown("game mode")      # frees its GPU memory (kills the server process)
             if self._recording:
@@ -1063,7 +1077,10 @@ class LocalFlowApp:
                 return
             t0 = time.perf_counter()
             self._game_ui = False
-            self._set_status("Reloading models after game...", "busy")
+            if self.watcher.game_running():     # game mode turned off by hand mid-game: no pill over the game
+                self._set_status("Reloading models after game...", "busy")
+            else:
+                self._show_loading("Reloading models after game...")
             loaded = False
             delays = (5, 10, 20, 40)
             for i in range(len(delays) + 1):
@@ -1100,14 +1117,69 @@ class LocalFlowApp:
                 self._sync_hotkey()
             self.tts.start()                    # spoken answers come back last (after speech + cleanup models)
             if not self.stt.ready:
-                self._set_status("Speech model failed to load - see log", "error")
+                self._fail_status = "Speech model failed to load - see log"
+                self._set_status(self._fail_status, "error")
+                if not self.watcher.game_running():
+                    self._end_loading("error", "Speech model failed to load - see log", force=True)
                 return
-            gpu = "GPU" if self.stt.device == "cuda" else "CPU (fallback)"
-            self._set_status(f"Ready - {self.stt.model_name} on {gpu} - mic: {self.audio.device_name}",
-                             "ready" if self.stt.device == "cuda" else "error")
+            self._set_status(*self._ready_status())
             if not self.watcher.game_running():     # disabled by hand while the game still runs: no toast over it
-                self._ov("info", "Game closed - models reloaded")
+                self._end_loading("info", "Game closed - models reloaded")
             log.info("game mode OFF: models reloaded in %.1fs (stt=%s)", time.perf_counter() - t0, self.stt.device)
+
+    # ------------------------------------------------------------------ status (tray tooltip + startup pill)
+    def _hotkey_name(self) -> str:
+        return fmt_chord(self.cfg.get("hotkey", "ctrl+alt")) or "the hotkey"
+
+    def _cpu_fallback(self) -> bool:
+        """Speech model runs on the CPU although the config asks for the GPU."""
+        return self.stt.device != "cuda" and str(self.cfg.get("stt.device", "cuda")) != "cpu"
+
+    def _ready_status(self) -> tuple[str, str]:
+        """Tray status (text, icon) built from what is really loaded right now."""
+        if not self.stt.ready:
+            return (self._fail_status, "error") if self._fail_status else ("Loading speech model...", "busy")
+        self._fail_status = ""
+        where = "GPU" if self.stt.device == "cuda" else ("CPU (fallback)" if self._cpu_fallback() else "CPU")
+        model, mic = getattr(self.stt, "model_name", "?"), getattr(self.audio, "device_name", "?")
+        return (f"Ready - {model} on {where} - mic: {mic}",
+                "error" if self._cpu_fallback() else "ready")
+
+    def _refresh_ready_status(self) -> None:
+        """Mic / pause changes: rebuild the tray status instead of claiming "Ready" while a model still loads.
+        Never raises: the callers (config apply, mic hot-plug) must go on with their other work."""
+        try:
+            if self._game_ui:
+                self._set_status(self._game_text(), "game")
+            elif self.stt.ready or not self._loading_msg:
+                self._set_status(*self._ready_status())
+        except Exception:
+            log.exception("status refresh failed")
+
+    def _overlay_free(self) -> bool:
+        return not (self._recording or self.gate.busy() or self._game_ui)
+
+    def _show_loading(self, text: str) -> None:
+        """Model (re)load starts: tray status + a "loading" pill that stays until _end_loading. A running dictation
+        keeps its own pill (its processing pill says "Loading model…" if it has to wait)."""
+        self._set_status(text, "busy")
+        self._loading_msg = text
+        if self._overlay_free():
+            self._ov("loading", text.replace("...", "…"))
+
+    def _on_stt_stage(self, text: str) -> None:
+        """Transcriber.load callback: download vs load from disk (only while a loading pill is up)."""
+        if self._loading_msg and not self._game_ui:
+            self._show_loading(text)
+
+    def _end_loading(self, state: str, text: str, force: bool = False) -> None:
+        """Replace the loading pill with a short result toast. Skipped while a dictation owns the pill (the
+        dictation result says enough), except errors (``force``), which wait in the toast queue instead."""
+        self._loading_msg = ""
+        if force:
+            self.bridge.toast.emit(state, text)
+        elif self._overlay_free():
+            self._ov(state, text)
 
     def _set_status(self, text: str, icon: str) -> None:
         if self._game_ui and icon != "paused":
@@ -1146,7 +1218,10 @@ class LocalFlowApp:
             if ch("enabled"):
                 en = bool(self.cfg.get("enabled"))
                 self._sync_hotkey()
-                self._set_status("Ready" if en else "Paused", "ready" if en else "paused")
+                if en:
+                    self._refresh_ready_status()
+                else:
+                    self._set_status("Paused", "paused")
                 self._ov("info", "Resumed" if en else "Paused")
                 if not en:
                     self.tts.shutdown("paused")
@@ -1157,7 +1232,7 @@ class LocalFlowApp:
                     self.tts.shutdown("spoken answers off")
             if ch("mic") or ch("audio", "keep_open"):
                 self.audio.reopen()
-                self._set_status(f"Ready - mic: {self.audio.device_name}", "ready")
+                self._refresh_ready_status()
             if ch("stt", "model") or ch("stt", "device") or ch("stt", "compute_type"):
                 with self._gpu_lock:
                     if self.game_active:
@@ -1165,9 +1240,21 @@ class LocalFlowApp:
                         log.info("stt config changed during game mode - applied when the game closes")
                     else:
                         self.stt.ready = False
-                        self._set_status("Reloading speech model...", "busy")
-                        self.stt.load()
-                        self._set_status(f"Ready - {self.stt.model_name} ({self.stt.device})", "ready")
+                        self._show_loading("Loading speech model...")
+                        try:
+                            self.stt.load()
+                        except Exception:
+                            # without this the tray stayed on "Reloading..." and dictation said "not ready" for 2 min
+                            log.exception("speech model reload failed")
+                            self._fail_status = "Speech model failed to load - see log"
+                            self._set_status(self._fail_status, "error")
+                            self._end_loading("error", "Speech model failed to load - see log", force=True)
+                        else:
+                            self._set_status(*self._ready_status())
+                            if self._cpu_fallback():
+                                self._end_loading("error", "GPU unavailable - using CPU")
+                            else:
+                                self._end_loading("info", f"Speech model: {self.stt.model_name}")
             if ch("game_mode", "while_active"):
                 with self._gpu_lock:
                     if self.game_active:
@@ -1211,7 +1298,7 @@ class LocalFlowApp:
                 return
             log.info("switching cleanup model to %s", name)
             self._set_status(f"Loading cleanup model {name}...", "busy")
-            say("info", f"Loading {name}...")
+            say("loading", f"Loading {name}…")
             t0 = time.perf_counter()
             ok = self.cleaner.restart()
         if ok:

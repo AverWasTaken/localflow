@@ -58,6 +58,24 @@ class OverlayAnswerCard(unittest.TestCase):
         return rect.bottom()
 
     # ------------------------------------------------------------- tests
+    def test_loading_pill_stays_until_replaced(self):
+        self.assertIn("loading", self.O.VALID_STATES)
+        self.ov._apply_state("loading", "Loading speech model…")
+        self.finish()
+        self.assertEqual(self.ov._mode, "loading")
+        self.assertTrue(self.ov._frame.isActive())                         # spinner animates
+        self.assertGreater(self.ov._auto.interval(), int(self.O.INFO_SECS * 1000) * 10)   # no quick auto-hide
+        self.assertGreater(self.ov._pw, 200)                               # sized to its text
+        self.ov.grab()                                                     # paints without errors
+        self.ov._apply_state("info", "Ready - hold Ctrl+Alt to dictate")
+        self.assertEqual(self.ov._mode, "info")
+        self.assertFalse(self.ov._frame.isActive())
+        self.assertEqual(self.ov._auto.interval(), int(self.O.INFO_SECS * 1000))
+
+    def test_loading_without_text_has_a_default(self):
+        self.ov._apply_state("loading", "")
+        self.assertEqual(self.ov._text, "Loading…")
+
     def test_answer_is_a_valid_state(self):
         self.assertIn("answer", self.O.VALID_STATES)
 

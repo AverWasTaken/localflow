@@ -2,6 +2,28 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- Startup is visible on screen, not only in the tray tooltip. While the speech model loads, the overlay shows a
+  "Loading speech model…" pill with a spinner ("Downloading speech model (first start only)…" when it has to be
+  fetched first). When it is done, a short "Ready - hold Ctrl+Alt to dictate" (your hotkey) replaces it. The same
+  pill shows while models reload after a game, after picking another speech model and while a new cleanup model
+  loads.
+- Dictating before the model is ready says so: the recording pill shows "Model loading…" and the processing pill
+  "Loading model…" instead of plain dots.
+
+### Fixed
+
+- A failed start is shown on screen ("LocalFlow failed to start - see log") instead of only in the tray tooltip.
+- Switching the speech model in Settings: a failed load left the tray on "Reloading speech model..." and dictation
+  waited two minutes before saying "not ready". It now reports the failure right away.
+- Plugging in or switching a microphone, or resuming dictation, no longer sets the tray to "Ready" while the
+  model is still loading or after it failed.
+- Choosing the CPU for speech on purpose no longer shows the red "CPU (fallback)" tray state.
+- Pill text that fit exactly lost its last letter (for example "Model loadin…").
+
 ## [1.3.0] - 2026-11-24
 
 ### Added

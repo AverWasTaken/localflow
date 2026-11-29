@@ -25,7 +25,7 @@ try:  # Windows only; everything degrades gracefully without it
 except Exception:  # pragma: no cover
     win32api = win32con = win32gui = None
 
-VALID_STATES = ("hidden", "recording", "handsfree", "processing", "error", "info", "answer")
+VALID_STATES = ("hidden", "recording", "handsfree", "processing", "error", "info", "answer", "loading")
 
 PILL_H = 38.0
 MARGIN = 22.0            # transparent canvas margin around the pill (room for the shadow)
@@ -63,6 +63,7 @@ WIDTHS = {"recording": 150.0, "handsfree": 178.0, "processing": 86.0}
 LABEL_MAX_W = 150.0      # style label inside the recording pill ("casual · Discord")
 ERROR_SECS = 2.5
 INFO_SECS = 1.8
+LOADING_MAX_SECS = 300   # "loading" stays until replaced; this only stops a pill that was never replaced
 
 # win32 extended styles
 _GWL_EXSTYLE = -20
@@ -226,9 +227,10 @@ class Overlay(QWidget):
 
     # ------------------------------------------------------------------ public API
     def set_state(self, state: str, text: str = "") -> None:
-        """Thread-safe. state: hidden|recording|handsfree|processing|error|info|answer.
+        """Thread-safe. state: hidden|recording|handsfree|processing|error|info|answer|loading.
         For recording/handsfree/processing, ``text`` is an optional small label shown in the pill ("casual · Discord",
-        "Command", "Working…"). Any state other than "answer" collapses a visible answer card."""
+        "Command", "Working…"). "loading" is a spinner + text ("Loading speech model…") that stays until another
+        state replaces it. Any state other than "answer" collapses a visible answer card."""
         self._sig_state.emit(str(state), str(text))
 
     def show_answer(self, question: str, answer: str, duration_ms: int) -> None:
@@ -321,7 +323,8 @@ class Overlay(QWidget):
         return QFontMetricsF(self._font).horizontalAdvance(text)
 
     def _elided(self, text: str, width: float) -> str:
-        return QFontMetricsF(self._font).elidedText(text, Qt.ElideRight, int(width))
+        # ceil, not int(): flooring a fractional width cut the last letter of text that fit exactly
+        return QFontMetricsF(self._font).elidedText(text, Qt.ElideRight, math.ceil(width))
 
     def _label_width(self, text: str) -> float:
         if not text:
@@ -336,7 +339,7 @@ class Overlay(QWidget):
             return WIDTHS[state] + self._label_width(text)
         if state in WIDTHS:
             return WIDTHS[state]
-        # error/info: icon area (34) + text + right pad (18)
+        # error/info/loading: icon area (34) + text + right pad (18)
         w = 34.0 + self._text_width(text) + 18.0
         return max(110.0, min(MAX_PILL_W, w))
 
@@ -350,14 +353,16 @@ class Overlay(QWidget):
         if state == "hidden":
             self._begin_hide()                   # a card fades out with the window
             return
-        if state in ("error", "info") and not text:
-            text = "Error" if state == "error" else ""
+        if state in ("error", "info", "loading") and not text:
+            text = {"error": "Error", "loading": "Loading…"}.get(state, "")
         self._collapse_card()
         self._enter(state, text)
         if state == "error":
             self._auto.start(int(ERROR_SECS * 1000))
         elif state == "info":
             self._auto.start(int(INFO_SECS * 1000))
+        elif state == "loading":
+            self._auto.start(int(LOADING_MAX_SECS * 1000))
 
     def _apply_answer(self, question: str, answer: str, duration_ms: int) -> None:
         answer = " ".join(str(answer).split())
@@ -451,7 +456,7 @@ class Overlay(QWidget):
                 self._wanim.start()
             self._assert_topmost()
 
-        if state in ("recording", "handsfree", "processing"):
+        if state in ("recording", "handsfree", "processing", "loading"):
             self._last_tick = time.perf_counter()
             if not self._frame.isActive():
                 self._frame.start()
@@ -685,6 +690,8 @@ class Overlay(QWidget):
                 self._paint_dots(p, rect, t)
         elif mode == "error":
             self._paint_error(p, rect)
+        elif mode == "loading":
+            self._paint_loading(p, rect, t)
         elif mode in ("info", "answer"):
             self._paint_info(p, rect)
         p.end()
@@ -870,12 +877,29 @@ class Overlay(QWidget):
         p.drawEllipse(c, 3.6, 3.6)
         self._paint_text(p, rect, QColor(236, 236, 242))
 
+    def _paint_loading(self, p: QPainter, rect: QRectF, t: float) -> None:
+        """Spinner (a soft ring with a rotating accent arc) in the icon slot + the status text."""
+        c = QPointF(rect.left() + 19, rect.center().y())
+        r = 6.0
+        box = QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r)
+        p.setBrush(Qt.NoBrush)
+        track = QColor(LIGHT_C)
+        track.setAlpha(55)
+        p.setPen(QPen(track, 2.0))
+        p.drawEllipse(box)
+        pen = QPen(LIGHT_C, 2.0)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        span = 70 + 40 * (0.5 + 0.5 * math.sin(t * 2.4))      # the arc breathes while it turns
+        p.drawArc(box, int(-(t * 360.0) % 360 * 16), int(span * 16))
+        self._paint_text(p, rect, QColor(236, 236, 242))
+
     def _paint_label(self, p: QPainter, rect: QRectF, lw: float) -> None:
         """Small muted style label at the right end of the recording pill."""
         p.setFont(self._label_font)
         p.setPen(QColor(222, 224, 232))
         box = QRectF(rect.right() - 16 - (lw - 12.0), rect.top(), lw - 12.0, rect.height())
-        txt = QFontMetricsF(self._label_font).elidedText(self._text, Qt.ElideRight, int(box.width()))
+        txt = QFontMetricsF(self._label_font).elidedText(self._text, Qt.ElideRight, math.ceil(box.width()))
         p.drawText(box, int(Qt.AlignVCenter | Qt.AlignRight), txt)
 
     def _paint_text(self, p: QPainter, rect: QRectF, color: QColor) -> None:
@@ -893,6 +917,7 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     ov = Overlay()
     seq = [("recording", ""), ("handsfree", ""), ("processing", ""), ("error", "Microphone not found"),
+           ("loading", "Loading speech model…"), ("info", "Ready - hold Ctrl+Alt to dictate"),
            ("info", "Paused"), ("recording", "Command"), ("processing", "Working…"),
            ("answer", "How many hours is it from 7:30am to 5pm?", "9 hours 30 minutes (9.5 hours)"),
            ("answer", "Who wrote Pride and Prejudice?",
