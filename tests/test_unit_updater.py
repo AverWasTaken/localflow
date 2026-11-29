@@ -163,7 +163,8 @@ class SkipTests(unittest.TestCase):
         self.assertTrue(updater.should_offer(i, "1.2.9"))                  # skipping an older one doesn't hide this
 
     def test_config_defaults(self):
-        self.assertEqual(DEFAULTS["updates"], {"check_on_launch": True, "skipped_version": ""})
+        self.assertEqual(DEFAULTS["updates"], {"check_on_launch": True, "check_interval_hours": 4,
+                                               "skipped_version": ""})
 
 
 class DownloadTests(unittest.TestCase):

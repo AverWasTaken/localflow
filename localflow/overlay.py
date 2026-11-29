@@ -1,8 +1,9 @@
 """Floating dictation overlay: a small dark pill with a live waveform.
 
 Public methods (set_state / push_level / reposition) are safe to call from any
-thread. The widget never takes focus or mouse input (Win32 NOACTIVATE +
-TRANSPARENT extended styles on top of the Qt window flags).
+thread. The widget never takes focus (Win32 NOACTIVATE on top of the Qt window
+flags) and is click-through (TRANSPARENT), except while the "update" state is
+shown: then a click inside the pill emits ``clicked`` (still without activating).
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import time
 from PySide6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QTextLayout, QTextOption)
+                           QPen, QPolygonF, QTextLayout, QTextOption)
 from PySide6.QtWidgets import QApplication, QWidget
 
 try:  # Windows only; everything degrades gracefully without it
@@ -25,7 +26,7 @@ try:  # Windows only; everything degrades gracefully without it
 except Exception:  # pragma: no cover
     win32api = win32con = win32gui = None
 
-VALID_STATES = ("hidden", "recording", "handsfree", "processing", "error", "info", "answer", "loading")
+VALID_STATES = ("hidden", "recording", "handsfree", "processing", "error", "info", "answer", "loading", "update")
 
 PILL_H = 38.0
 MARGIN = 22.0            # transparent canvas margin around the pill (room for the shadow)
@@ -63,6 +64,8 @@ WIDTHS = {"recording": 150.0, "handsfree": 178.0, "processing": 86.0}
 LABEL_MAX_W = 150.0      # style label inside the recording pill ("casual · Discord")
 ERROR_SECS = 2.5
 INFO_SECS = 1.8
+UPDATE_SECS = 5.0        # "update" pill (clickable) hides after this...
+UPDATE_LEAVE_SECS = 1.5  # ...but never under the cursor: it waits, then hides this long after the cursor left
 LOADING_MAX_SECS = 300   # "loading" stays until replaced; this only stops a pill that was never replaced
 
 # win32 extended styles
@@ -105,6 +108,13 @@ def _compress(raw: float) -> float:
     return max(0.0, min(1.0, v)) ** 1.1
 
 
+def _ex_style(ex: int, click_through: bool) -> int:
+    """Extended window style for the overlay: never activates, no taskbar button, per-pixel alpha, and
+    WS_EX_TRANSPARENT (clicks go to the window below) unless the clickable "update" pill is showing."""
+    want = ex | _WS_EX_NOACTIVATE | _WS_EX_TOOLWINDOW | _WS_EX_LAYERED
+    return want | _WS_EX_TRANSPARENT if click_through else want & ~_WS_EX_TRANSPARENT
+
+
 class _User32:
     """Thin ctypes wrapper with correct 64-bit signatures."""
 
@@ -138,6 +148,7 @@ class Overlay(QWidget):
     _sig_state = Signal(str, str)
     _sig_answer = Signal(str, str, int)
     _sig_reposition = Signal()
+    clicked = Signal()                  # left click inside the pill while the "update" state shows
 
     def __init__(self):
         super().__init__(None)
@@ -166,6 +177,9 @@ class Overlay(QWidget):
         self._t0 = time.perf_counter()
         self._native_done = False
         self._u32 = None
+        self._click_through = True     # False only while the "update" pill shows (see _set_click_through)
+        self._press_in = False
+        self._hover = False            # cursor over the clickable "update" pill
 
         self._font = QFont("Segoe UI Variable Text")
         self._font.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Arial"])
@@ -227,10 +241,11 @@ class Overlay(QWidget):
 
     # ------------------------------------------------------------------ public API
     def set_state(self, state: str, text: str = "") -> None:
-        """Thread-safe. state: hidden|recording|handsfree|processing|error|info|answer|loading.
+        """Thread-safe. state: hidden|recording|handsfree|processing|error|info|answer|loading|update.
         For recording/handsfree/processing, ``text`` is an optional small label shown in the pill ("casual · Discord",
         "Command", "Working…"). "loading" is a spinner + text ("Loading speech model…") that stays until another
-        state replaces it. Any state other than "answer" collapses a visible answer card."""
+        state replaces it. "update" shows ``text`` for UPDATE_SECS and is the only clickable state (``clicked``).
+        Any state other than "answer" collapses a visible answer card."""
         self._sig_state.emit(str(state), str(text))
 
     def show_answer(self, question: str, answer: str, duration_ms: int) -> None:
@@ -253,6 +268,10 @@ class Overlay(QWidget):
         """Thread-safe. Move to the bottom-center of the foreground window's monitor."""
         self._sig_reposition.emit()
 
+    def current_state(self) -> str:
+        """GUI thread. The state on screen ("hidden" as soon as a hide starts)."""
+        return self._state
+
     # ------------------------------------------------------------------ native bits
     def _hwnd(self) -> int:
         return int(self.winId())
@@ -266,7 +285,7 @@ class Overlay(QWidget):
             u = self._u32
             h = self._hwnd()
             ex = u.get(h, _GWL_EXSTYLE)
-            want = ex | _WS_EX_NOACTIVATE | _WS_EX_TOOLWINDOW | _WS_EX_TRANSPARENT | _WS_EX_LAYERED
+            want = _ex_style(ex, self._click_through)
             if want != ex:
                 u.set(h, _GWL_EXSTYLE, want)
                 u.pos(h, None, 0, 0, 0, 0,
@@ -274,6 +293,62 @@ class Overlay(QWidget):
             self._native_done = True
         except Exception:
             pass
+
+    def _set_click_through(self, on: bool) -> None:
+        """Click-through on (every state but "update") or off. WS_EX_NOACTIVATE stays either way, so a click on the
+        pill never activates the overlay or takes focus from the app the user is typing in."""
+        if on == self._click_through:
+            return
+        self._click_through = on
+        self._press_in = False
+        self._hover = False
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, on)
+        self.setMouseTracking(not on)       # hand cursor only over the pill (mouseMoveEvent)
+        if on:
+            self.unsetCursor()
+        self._apply_native_styles()
+
+    def _pill_rect(self) -> QRectF:
+        return QRectF((CANVAS_W - self._pw) / 2.0, self._pill_y(), self._pw, PILL_H)
+
+    def _clickable_at(self, pos) -> bool:
+        return not self._click_through and self._state == "update" and self._pill_rect().contains(QPointF(pos))
+
+    def _set_hover(self, over: bool) -> None:
+        """Cursor entered / left the clickable pill: it never hides under the cursor (the 5 s could run out just
+        as the mouse gets there), and hides UPDATE_LEAVE_SECS after the cursor left."""
+        if over == self._hover:
+            return
+        self._hover = over
+        if self._state == "update":
+            if over:
+                self._auto.stop()
+            else:
+                self._auto.start(int(UPDATE_LEAVE_SECS * 1000))
+        self.update()                       # hover border
+
+    def mouseMoveEvent(self, e) -> None:
+        if self._click_through:
+            return super().mouseMoveEvent(e)
+        over = self._clickable_at(e.position())
+        self.setCursor(Qt.PointingHandCursor if over else Qt.ArrowCursor)
+        self._set_hover(over)
+
+    def leaveEvent(self, e) -> None:
+        if not self._click_through:
+            self._set_hover(False)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e) -> None:
+        self._press_in = e.button() == Qt.LeftButton and self._clickable_at(e.position())
+        e.accept()                          # never passed on (and never activates: WS_EX_NOACTIVATE)
+
+    def mouseReleaseEvent(self, e) -> None:
+        hit = self._press_in and e.button() == Qt.LeftButton and self._clickable_at(e.position())
+        self._press_in = False
+        e.accept()
+        if hit:
+            self.clicked.emit()
 
     def _assert_topmost(self) -> None:
         if sys.platform != "win32":
@@ -353,8 +428,8 @@ class Overlay(QWidget):
         if state == "hidden":
             self._begin_hide()                   # a card fades out with the window
             return
-        if state in ("error", "info", "loading") and not text:
-            text = {"error": "Error", "loading": "Loading…"}.get(state, "")
+        if state in ("error", "info", "loading", "update") and not text:
+            text = {"error": "Error", "loading": "Loading…", "update": "Update available"}.get(state, "")
         self._collapse_card()
         self._enter(state, text)
         if state == "error":
@@ -363,6 +438,8 @@ class Overlay(QWidget):
             self._auto.start(int(INFO_SECS * 1000))
         elif state == "loading":
             self._auto.start(int(LOADING_MAX_SECS * 1000))
+        elif state == "update":
+            self._auto.start(int(UPDATE_SECS * 1000))
 
     def _apply_answer(self, question: str, answer: str, duration_ms: int) -> None:
         answer = " ".join(str(answer).split())
@@ -425,6 +502,7 @@ class Overlay(QWidget):
         self._mode = state
         self._text = text
         self._hiding = False
+        self._set_click_through(state != "update")
         tw = self._target_width(state, text)
         self._do_reposition()
 
@@ -467,6 +545,7 @@ class Overlay(QWidget):
     def _begin_hide(self) -> None:
         self._auto.stop()
         self._state = "hidden"
+        self._set_click_through(True)          # click-through again for the whole fade-out
         if not self.isVisible():
             self._frame.stop()
             return
@@ -694,6 +773,8 @@ class Overlay(QWidget):
             self._paint_loading(p, rect, t)
         elif mode in ("info", "answer"):
             self._paint_info(p, rect)
+        elif mode == "update":
+            self._paint_update(p, rect)
         p.end()
 
     def _paint_shadow(self, p: QPainter, rect: QRectF, mode: str, radius: float = PILL_H / 2) -> None:
@@ -713,6 +794,9 @@ class Overlay(QWidget):
             top, bot, border = QColor(24, 31, 46, 240), QColor(17, 21, 32, 240), QColor(122, 170, 255, 95)
         else:
             top, bot, border = QColor(32, 33, 37, 238), QColor(22, 23, 26, 238), QColor(255, 255, 255, 36)
+        if mode == "update" and self._hover:        # clickable: the border lights up under the cursor
+            border = QColor(ACCENT_C)
+            border.setAlpha(115)
         g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         g.setColorAt(0, top)
         g.setColorAt(1, bot)
@@ -877,6 +961,24 @@ class Overlay(QWidget):
         p.drawEllipse(c, 3.6, 3.6)
         self._paint_text(p, rect, QColor(236, 236, 242))
 
+    def _paint_update(self, p: QPainter, rect: QRectF) -> None:
+        """Accent disc with a down arrow (download) + the text; the pill is clickable in this state."""
+        c = QPointF(rect.left() + 19, rect.center().y())
+        p.setPen(Qt.NoPen)
+        glow = QColor(ACCENT_C)
+        glow.setAlpha(60)
+        p.setBrush(glow)
+        p.drawEllipse(c, 8.5, 8.5)
+        p.setBrush(ACCENT_C)
+        p.drawEllipse(c, 6.5, 6.5)
+        pen = QPen(QColor(255, 255, 255), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawLine(QPointF(c.x(), c.y() - 3.2), QPointF(c.x(), c.y() + 2.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline(QPolygonF([QPointF(c.x() - 2.6, c.y() + 0.2), QPointF(c.x(), c.y() + 2.8),
+                                  QPointF(c.x() + 2.6, c.y() + 0.2)]))
+        self._paint_text(p, rect, QColor(236, 236, 242))
+
     def _paint_loading(self, p: QPainter, rect: QRectF, t: float) -> None:
         """Spinner (a soft ring with a rotating accent arc) in the icon slot + the status text."""
         c = QPointF(rect.left() + 19, rect.center().y())
@@ -918,7 +1020,8 @@ if __name__ == "__main__":
     ov = Overlay()
     seq = [("recording", ""), ("handsfree", ""), ("processing", ""), ("error", "Microphone not found"),
            ("loading", "Loading speech model…"), ("info", "Ready - hold Ctrl+Alt to dictate"),
-           ("info", "Paused"), ("recording", "Command"), ("processing", "Working…"),
+           ("info", "Paused"), ("update", "Update 1.5.0 available - click to view"),
+           ("recording", "Command"), ("processing", "Working…"),
            ("answer", "How many hours is it from 7:30am to 5pm?", "9 hours 30 minutes (9.5 hours)"),
            ("answer", "Who wrote Pride and Prejudice?",
             "Jane Austen. It was published in 1813 as her second novel, after Sense and Sensibility."),

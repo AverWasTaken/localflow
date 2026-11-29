@@ -102,9 +102,14 @@ It installs into `%LOCALAPPDATA%\Programs\LocalFlow` and adds LocalFlow to the S
 halfway (no internet, for example), the window shows the error and the full log is in `install.log` in that folder.
 Run the setup again and it continues where it stopped. Running a newer setup over an old one upgrades it.
 
-LocalFlow checks for new releases by itself and offers to update ("Update available"). Click **Download and
-install**: it downloads the new setup, closes, installs the update and starts again. You can also check from the tray
-(**Check for updates...**) or Settings > About.
+LocalFlow checks for new releases by itself: about 15 seconds after it starts, then every 4 hours while it runs (a
+failed check, for example while offline, is tried again after 30 minutes). When it finds one, Windows shows a
+notification, the tray menu entry reads **Update to x.y.z...**, and after your next dictation the pill says "Update
+x.y.z available - click to view" for a few seconds (at most once every 4 hours). Click the pill, the notification or the
+tray entry, then **Download and install**: it downloads the new setup, closes, installs the update and starts again.
+**Skip this version** stops the reminders for that version. You can also check by hand from the tray (**Check for
+updates...**) or Settings > About. In `config.json`, `updates.check_interval_hours` (default 4, at least 1) sets how
+often it checks, and `updates.check_on_launch: false` turns the automatic checks and the reminders off.
 
 The first launch on a new GPU can take about 30 seconds while CUDA compiles its kernels (cached afterwards).
 
@@ -351,7 +356,7 @@ the default speakers while you hold the keys and unmutes them on release; device
 `output_mute.json` marker in this folder makes the next start unmute them after a crash), `stt.model/language/device`,
 `cleanup.enabled/min_words`, `insert.mode` ("paste" or "type"), `insert.restore_clipboard`, `ui.sounds/overlay`,
 `auto_style`, `profiles`, `process_groups`, `styles`, `abbreviations`, `streaming.*`, `dictionary`, `snippets`,
-`history.enabled`. The first start after an upgrade writes new sections into your config.json so they are easy to
+`history.enabled`, `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
 edit; your own values are kept.
 
 ## How it works

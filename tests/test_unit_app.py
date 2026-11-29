@@ -474,5 +474,135 @@ class StartupStatus(unittest.TestCase):
         self.assertEqual(self.app._status, "Speech model failed to load - see log")
 
 
+NOTICE = "Update 9.9.9 available - click to view"
+
+
+class FakeUpdates:
+    """Stands in for update_ui.UpdateController: what the app asks it about the pill notice and the tray entry."""
+
+    def __init__(self, text=NOTICE):
+        self.text, self.shown, self.menu = text, 0, 0
+
+    def notice_text(self):
+        return self.text
+
+    def notice_shown(self):
+        self.shown += 1
+        self.text = ""          # throttled (update_ui: at most once every 4 h)
+
+    def menu_action(self):
+        self.menu += 1
+
+
+class UpdateNotice(unittest.TestCase):
+    """After a dictation / command: "Update 9.9.9 available - click to view" on the pill, only when it is free."""
+    setUp = AppWiring.setUp
+    tearDown = AppWiring.tearDown
+
+    def _updates(self, text=NOTICE):
+        self.app.updates = FakeUpdates(text)
+        return self.app.updates
+
+    def _notices(self):
+        return [c for c in self.app.overlay.calls if c[0] == "update"]
+
+    def test_shown_on_free_pill_then_throttled(self):
+        upd = self._updates()
+        self.app._notify("update", "")
+        self.assertEqual(self.app.overlay.calls[-1], ("update", NOTICE))
+        self.assertEqual(upd.shown, 1)
+        self.app._notify("update", "")              # next dictation: not due any more
+        self.assertEqual(len(self._notices()), 1)
+        self.assertEqual(self.app._toasts, [])     # never queued as an ordinary toast
+
+    def test_nothing_due_or_no_controller(self):
+        self.app._notify("update", "")
+        self._updates("")
+        self.app._notify("update", "")
+        self.assertEqual(self._notices(), [])
+
+    def test_busy_pill_skips_without_using_up_the_notice(self):
+        app = self.app
+        upd = self._updates()
+
+        def overlay_state(s):
+            app.overlay.current_state = lambda: s
+
+        cases = {
+            "newer recording": (lambda: setattr(app, "_recording", True), lambda: setattr(app, "_recording", False)),
+            "job running": (app.gate.begin, app.gate.end),
+            "game mode": (lambda: setattr(app, "_game_ui", True), lambda: setattr(app, "_game_ui", False)),
+            "overlay off": (lambda: app.cfg.set("ui.overlay", False, save=False),
+                            lambda: app.cfg.set("ui.overlay", True, save=False)),
+            "answer card": (lambda: setattr(app, "_answer_until", time.monotonic() + 5),
+                            lambda: setattr(app, "_answer_until", 0.0)),
+            "toast queued": (lambda: app._toasts.append(("error", "Recording stopped")), app._toasts.clear),
+            "error pill": (lambda: overlay_state("error"), lambda: overlay_state("hidden")),
+            "loading pill": (lambda: overlay_state("loading"), lambda: overlay_state("hidden")),
+        }
+        for name, (on, off) in cases.items():
+            with self.subTest(name):
+                on()
+                try:
+                    self.app._update_notice()
+                finally:
+                    off()
+                self.assertEqual(self._notices(), [])
+                self.assertEqual(upd.shown, 0)
+        self.app._update_notice()                  # pill free again: shown now
+        self.assertEqual(self._notices(), [("update", NOTICE)])
+
+    def test_waits_out_a_short_info_pill(self):
+        timers = []
+        saved = app_mod.QTimer
+        app_mod.QTimer = SimpleNamespace(singleShot=lambda ms, fn: timers.append(fn))
+        try:
+            upd = self._updates()
+            shown = {"s": "info"}                  # "Copied to clipboard" from the same dictation
+            self.app.overlay.current_state = lambda: shown["s"]
+            self.app._notify("update", "")
+            self.assertEqual(self._notices(), [])
+            self.assertEqual(len(timers), 1)
+            timers.pop()()                         # still showing: wait a bit more
+            self.assertEqual(len(timers), 1)
+            shown["s"] = "hidden"
+            timers.pop()()
+            self.assertEqual(self._notices(), [("update", NOTICE)])
+            self.assertEqual(upd.shown, 1)
+            upd.text, shown["s"] = NOTICE, "info"
+            self.app._update_notice(until=time.monotonic() - 0.1)     # waited long enough: give up for now
+            self.assertEqual(timers, [])
+            self.assertEqual(len(self._notices()), 1)
+        finally:
+            app_mod.QTimer = saved
+
+    def test_worker_signals_finished_dictations_and_commands(self):
+        import threading
+        seen = []
+        self.app.bridge = SimpleNamespace(toast=SimpleNamespace(emit=lambda *a: seen.append(a)))
+        ran = []
+        self.app._run_dictation = lambda *a: ran.append("dictate")
+        self.app._run_command = lambda *a: ran.append("command")
+        self.app._run_paste = lambda *a: ran.append("paste")
+        for job in (("dictate", 1, None, None, None, None, 0.0), ("command", 2, None, None, 0.0), ("paste", 0)):
+            self.app._jobs.put(job)
+        t = threading.Thread(target=self.app._worker, daemon=True)
+        t.start()
+        end = time.monotonic() + 5
+        while len(ran) < 3 and time.monotonic() < end:
+            time.sleep(0.01)
+        self.app._shutdown.set()
+        t.join(3)
+        self.assertEqual(ran, ["dictate", "command", "paste"])
+        self.assertEqual(seen, [("update", ""), ("update", "")])  # not after "paste last"
+
+    def test_tray_entry_goes_to_update_controller(self):
+        upd = self._updates()
+        self.app._update_menu()
+        self.assertEqual(upd.menu, 1)
+        self.app.updates = None
+        self.app._update_menu()                    # update checks unavailable: no error
+
+
 if __name__ == "__main__":
     unittest.main()

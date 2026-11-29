@@ -215,10 +215,10 @@ DEFAULTS: dict[str, Any] = {
     # AI notes on transcripts (summary / bullets / key points / action items / custom). wait_ready_s: longest wait
     # for the AI model to come up, for notes and for transcript cleanup (then basic cleanup is used).
     "assistant": {"max_tokens": 1024, "note_tokens": 600, "temperature": 0.3, "wait_ready_s": 900},
-    # In-app updates from GitHub releases. check_on_launch: look for a new release ~15 s after start (and once a day
-    # while running). skipped_version: "X.Y.Z" the user chose to skip; launch checks don't offer it again (a manual
-    # "Check for updates" still does).
-    "updates": {"check_on_launch": True, "skipped_version": ""},
+    # In-app updates from GitHub releases. check_on_launch: look for a new release ~15 s after start and then every
+    # check_interval_hours (minimum 1) while running; false turns every automatic check off. skipped_version: "X.Y.Z"
+    # the user chose to skip; automatic checks don't offer it again (a manual "Check for updates" still does).
+    "updates": {"check_on_launch": True, "check_interval_hours": 4, "skipped_version": ""},
 }
 
 

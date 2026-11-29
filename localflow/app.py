@@ -50,6 +50,7 @@ except Exception as _e:     # pragma: no cover - logged when the service would b
         pass
 
 AUDIO_EXTS = "wav mp3 m4a aac ogg opus flac wma webm mp4 mkv mov"
+UPDATE_NOTICE_WAIT_S = 5.0      # the "update available" pill waits at most this long for a short info pill to go
 
 log = logging.getLogger("localflow")
 
@@ -572,6 +573,8 @@ class LocalFlowApp:
                     self._run_paste(*job[1:])
                 else:
                     log.error("unknown job %r", kind)
+                if kind in ("dictate", "dictate-legacy", "command"):
+                    self.bridge.toast.emit("update", "")    # finished: maybe "Update available" (_update_notice)
             except Exception:
                 log.exception("%s job failed", kind)
 
@@ -1028,9 +1031,34 @@ class LocalFlowApp:
     def _notify(self, state: str, text: str) -> None:
         """Main thread: overlay toast for background events. Waits while a dictation / command is in progress
         (it would replace the recording pill); skipped in game mode (no overlay over a game)."""
+        if state == "update":
+            self._update_notice()
+            return
         log.info("notify: %s", text)
         self._toasts.append((state, text))
         self._flush_toasts()
+
+    def _update_notice(self, until: float = 0.0) -> None:
+        """Main thread, after a dictation / command finished: "Update 1.5.0 available - click to view" on the pill
+        when update_ui says it is due (pending update, not skipped, checks on, not shown in the last 4 h). Only on
+        a free pill: same rules as _flush_toasts, and any toast (an error above all) goes first. A short info pill
+        ("Copied to clipboard") is waited out for up to UPDATE_NOTICE_WAIT_S; otherwise it waits for the next one."""
+        upd = self.updates
+        if upd is None or not self.cfg.get("ui.overlay", True) or self._game_ui:
+            return
+        text = upd.notice_text()
+        if not text or self._recording or self.gate.busy() or self._toasts or \
+                self._answer_until > time.monotonic():
+            return
+        cur = getattr(self.overlay, "current_state", None)
+        shown = cur() if cur is not None else "hidden"
+        if shown != "hidden":
+            until = until or time.monotonic() + UPDATE_NOTICE_WAIT_S
+            if shown == "info" and time.monotonic() < until:
+                QTimer.singleShot(500, lambda: self._update_notice(until))
+            return
+        upd.notice_shown()
+        self.overlay.set_state("update", text)
 
     def _flush_toasts(self) -> None:
         if not self._toasts:
@@ -1501,8 +1529,8 @@ class LocalFlowApp:
         self.model_menu = menu.addMenu("Cleanup model")
         self.model_menu.aboutToShow.connect(self._fill_model_menu)
         menu.addSeparator()
-        a = menu.addAction("Check for updates...")
-        a.triggered.connect(self.check_for_updates)
+        self.act_update = menu.addAction("Check for updates...")     # "Update to X..." while one is pending
+        self.act_update.triggered.connect(self._update_menu)
         a = menu.addAction("Open log")
         a.triggered.connect(lambda: os.startfile(str(LOG_PATH)))
         a = menu.addAction("Quit LocalFlow")
@@ -1543,6 +1571,7 @@ class LocalFlowApp:
         self.act_meeting.setText("Stop meeting recording" if self.meeting_recording else "Start meeting recording")
         self.act_meeting.setEnabled(have)
         self.act_transcribe.setEnabled(have)
+        self.act_update.setText(self.updates.menu_text() if self.updates is not None else "Check for updates...")
 
     def _fill_mic_menu(self) -> None:
         self.mic_menu.clear()
@@ -1645,9 +1674,14 @@ class LocalFlowApp:
         self.settings_win.activateWindow()
 
     def check_for_updates(self) -> None:
-        """Tray / About page: look for a new release now and always report the result."""
+        """Settings > About: look for a new release now and always report the result."""
         if self.updates is not None:
             self.updates.check(manual=True)
+
+    def _update_menu(self) -> None:
+        """Tray: "Update to X..." opens the offer for a pending update, "Check for updates..." checks now."""
+        if self.updates is not None:
+            self.updates.menu_action()
 
     def update_blocker(self) -> str:
         """What an update install must wait for ("" = nothing): quitting would cut it off."""

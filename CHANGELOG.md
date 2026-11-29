@@ -2,10 +2,19 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.5.0] - 2026-11-29
 
 ### Changed
 
+- LocalFlow checks for updates every 4 hours while it runs instead of once a day, and a failed check (for example
+  while offline) is tried again after 30 minutes instead of the next day. A PC that was asleep checks soon after it
+  wakes up. Change how often with `updates.check_interval_hours` in the config file (at least 1 hour);
+  `updates.check_on_launch: false` still turns all automatic checks off.
+- An update found in the background no longer opens the "Update available" window by itself. Windows shows a
+  notification once per version, the tray menu entry reads "Update to x.y.z...", and after your next dictation the
+  pill says "Update x.y.z available - click to view" for 5 seconds (at most once every 4 hours, never for a version
+  you skipped; it stays while the mouse is on it). Click the pill, the notification or the tray entry to open the
+  update window. Checking by hand from Settings > About still opens it right away.
 - The hands-free lock (Space while holding the keys) is easier to notice: the locked pill says how to stop it
   ("Press Ctrl+Alt to stop", with your hotkey), and its sound is now audible. Before, it played into the
   speakers that are muted while dictating. The sound when a locked recording ends waits a little longer for the
@@ -141,6 +150,7 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 - Initial public release: push-to-talk dictation with faster-whisper and local LLM cleanup, per-app writing styles,
   streaming transcription, dictionary and snippets.
 
+[1.5.0]: https://github.com/AverWasTaken/localflow/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AverWasTaken/localflow/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AverWasTaken/localflow/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AverWasTaken/localflow/compare/v1.1.1...v1.2.0
