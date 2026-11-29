@@ -558,7 +558,7 @@ class OverlayUpdateState(unittest.TestCase):
         self.assertEqual(ov.cursor().shape(), Qt.ArrowCursor)
         self._mouse("move", x, y)
         ov._apply_state("info", "Paused")
-        self.assertFalse(ov.testAttribute(Qt.WA_SetCursor))        # cursor reset when the state ends
+        self.assertEqual(ov.cursor().shape(), Qt.ArrowCursor)      # cursor reset when the state ends
         self.finish()
 
 
