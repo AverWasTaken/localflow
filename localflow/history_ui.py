@@ -153,6 +153,7 @@ class HistoryList(QWidget):
         super().__init__()
         self.history = history
         self._sig = None
+        self._ver = None
         self._cards: dict = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -211,6 +212,13 @@ class HistoryList(QWidget):
     # ------------------------------------------------------------ data
     def refresh(self, force: bool = False) -> None:
         q = self.search.text().strip()
+        try:    # the 3 s poll: skip reading and comparing 200 full rows when nothing was added or deleted
+            ver = (q, self.history.version()) if self.history is not None else None
+        except Exception:
+            ver = None
+        if not force and ver is not None and ver == self._ver:
+            return
+        self._ver = ver
         try:
             rows = self.history.list(MAX_ENTRIES, q) if self.history is not None else []
         except Exception:

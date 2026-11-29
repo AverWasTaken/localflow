@@ -433,7 +433,7 @@ class Config:
                 cur = cur.setdefault(p, {})
             cur[parts[-1]] = value
         if save:
-            self.save()
+            self._save_logged()
         self._notify(old)
 
     def update(self, new_data: dict) -> None:
@@ -441,8 +441,15 @@ class Config:
         with self._lock:
             old = copy.deepcopy(self.data)
             self.data = deep_merge(self.data, new_data)
-        self.save()
+        self._save_logged()
         self._notify(old)
+
+    def _save_logged(self) -> None:
+        """Save, but a locked config.json (antivirus, OneDrive, an editor) must not skip applying the change."""
+        try:
+            self.save()
+        except Exception:
+            log.exception("saving config failed - the change applies now but may not survive a restart")
 
     # ----- persistence -----
     def load(self) -> bool:
