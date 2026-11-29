@@ -61,6 +61,7 @@ SCROLL_PERIOD = 0.045    # seconds per bar step
 
 WIDTHS = {"recording": 150.0, "handsfree": 178.0, "processing": 86.0}
 LABEL_MAX_W = 150.0      # style label inside the recording pill ("casual · Discord")
+HANDSFREE_LABEL_MAX_W = MAX_PILL_W - WIDTHS["handsfree"] - 12.0    # "Hands-free - Ctrl+Alt to stop"
 ERROR_SECS = 2.5
 INFO_SECS = 1.8
 LOADING_MAX_SECS = 300   # "loading" stays until replaced; this only stops a pill that was never replaced
@@ -326,17 +327,18 @@ class Overlay(QWidget):
         # ceil, not int(): flooring a fractional width cut the last letter of text that fit exactly
         return QFontMetricsF(self._font).elidedText(text, Qt.ElideRight, math.ceil(width))
 
-    def _label_width(self, text: str) -> float:
+    def _label_width(self, text: str, state: str = "recording") -> float:
         if not text:
             return 0.0
-        return min(LABEL_MAX_W, self._label_metrics_width(text)) + 12.0
+        cap = HANDSFREE_LABEL_MAX_W if state == "handsfree" else LABEL_MAX_W
+        return min(cap, self._label_metrics_width(text)) + 12.0
 
     def _label_metrics_width(self, text: str) -> float:
         return QFontMetricsF(self._label_font).horizontalAdvance(text)
 
     def _target_width(self, state: str, text: str) -> float:
         if state in ("recording", "handsfree", "processing"):    # optional label ("casual · Discord", "Working…")
-            return WIDTHS[state] + self._label_width(text)
+            return WIDTHS[state] + self._label_width(text, state)
         if state in WIDTHS:
             return WIDTHS[state]
         # error/info/loading: icon area (34) + text + right pad (18)
@@ -671,7 +673,7 @@ class Overlay(QWidget):
         self._paint_pill(p, rect, mode)
 
         if mode in ("recording", "handsfree"):
-            lw = self._label_width(self._text)
+            lw = self._label_width(self._text, mode)
             if mode == "recording":
                 self._paint_rec_dot(p, rect, t)
             else:

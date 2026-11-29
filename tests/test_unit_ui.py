@@ -148,6 +148,34 @@ class Window(unittest.TestCase):
         self.assertTrue(w.ask_sw.isChecked())
         self.assertTrue(w.ask_sw.isEnabled())
 
+    def test_handsfree_lock_switch(self):
+        from PySide6.QtWidgets import QLabel
+        cfg, w = self.make()
+
+        def title():
+            return [lb.text() for lb in w.handsfree_row.findChildren(QLabel) if lb.objectName() == "rowTitle"][0]
+        w.reload()
+        self.assertTrue(w.handsfree_sw.isChecked())
+        self.assertEqual(title(), "Hands-free lock with Space")
+        w.handsfree_sw.setChecked(False)
+        self.assertTrue(w.save())
+        self.assertEqual(cfg.get("handsfree_key"), "none")
+        w.reload()
+        self.assertFalse(w.handsfree_sw.isChecked())
+        w.handsfree_sw.setChecked(True)
+        self.assertTrue(w.save())
+        self.assertEqual(cfg.get("handsfree_key"), "space")
+        cfg.set("handsfree_key", "tab", save=False)          # another key from config.json is kept
+        w.reload()
+        self.assertEqual(title(), "Hands-free lock with Tab")
+        self.assertTrue(w.save())
+        self.assertEqual(cfg.get("handsfree_key"), "tab")
+        for off in ("off", "", "NONE"):
+            cfg.set("handsfree_key", off, save=False)
+            w.reload()
+            self.assertFalse(w.handsfree_sw.isChecked(), off)
+            self.assertEqual(title(), "Hands-free lock with Space")
+
     def test_new_settings_save(self):
         devs ={"inputs": ["Mic A"], "outputs": ["Phones B"], "default_input": "Mic A", "default_output": "Phones B"}
         cfg, w = self.make(get_devices=lambda: devs)

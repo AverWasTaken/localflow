@@ -279,7 +279,7 @@ class GatePairing(AppBase):
         a.game_active = False
         a.stt.model = object()
         a.stt.ready = False
-        a._wait_stt = lambda: False
+        a._wait_stt = lambda rid=None: False               # gets the job's recording id now
         self.speak("dictate")
         self.assertGateIdle()
         self.speak("command")
