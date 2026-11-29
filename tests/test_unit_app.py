@@ -153,6 +153,9 @@ class AppWiring(unittest.TestCase):
         self.warm_calls = []
         app_mod.fieldprobe.warm = lambda: self.warm_calls.append(1)     # no real UIA thread from tests
         self.app = app_mod.LocalFlowApp(None)
+        # the configured cleanup model counts as present: with an empty models/ folder (fresh clone, CI) the real
+        # check would start the 1.8 GB download from a unit test (tests/test_unit_modeldl.py covers that path)
+        self.app._ensure_cleanup_model = lambda: False
 
     def tearDown(self):
         for k, v in self._saved.items():
