@@ -8,7 +8,7 @@ Behaviour
   the key is passed through untouched.
 - Tap Space while held -> hands-free lock (on_handsfree); keys can be released. Press the combo
   again to stop, Esc to cancel.  Esc while holding also cancels. Same in both modes. handsfree_key "none" / "off" /
-  "" turns the lock off (Space is then an ordinary key: a shortcut that cancels).
+  "" turns the lock off (Space while held is then swallowed and ignored: a bumped Space never ends the recording).
 - ``stop_reason`` says why the last on_stop fired: "key release", "watchdog resync" (a missed key-up found by the
   watchdog) or "lock stop" (combo pressed again in hands-free).
 - Optional "paste last" chord (default Alt+Shift+Z): in idle with exactly its modifiers held, its key is swallowed,
@@ -416,6 +416,11 @@ class HotkeyManager:
                     self._armed_stop = False
                     self._swallow.add(vk)
                     self._fire(self._cb_handsfree)
+                    return True
+                if self.handsfree_vk is None and vk == w.VK_SPACE:
+                    # lock off: Space sits next to Ctrl and Alt, so a bumped Space must not cost the dictation.
+                    # Not a shortcut (no cancel) and not typed: swallowed with its repeats and key-up.
+                    self._swallow.add(vk)
                     return True
                 if vk == w.VK_ESCAPE:
                     self._swallow.add(vk)

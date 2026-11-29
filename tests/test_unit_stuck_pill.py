@@ -73,11 +73,30 @@ class HandsfreeKey(unittest.TestCase):
             h = HK(handsfree=spec)
             self.assertIsNone(h.m.handsfree_vk, spec)
             h.down(LCTRL, LALT)
-            self.assertFalse(h.down(SPACE), spec)           # not swallowed: an ordinary key
-            self.assertEqual(h.ev, [("start", "dictate"), ("cancel", "shortcut")], spec)
-            self.assertEqual(h.m.state, "suppressed")
-            h.up(SPACE, LALT, LCTRL)
+            self.assertTrue(h.down(SPACE), spec)            # swallowed and ignored: a bumped Space costs nothing
+            self.assertTrue(h.down(SPACE), spec)            # its auto-repeat too
+            self.assertEqual(h.ev, [("start", "dictate")], spec)
+            self.assertEqual(h.m.state, "hold")
+            self.assertTrue(h.up(SPACE), spec)              # and its key-up
+            self.assertEqual(h.m.state, "hold")
+            h.up(LALT, LCTRL)
+            self.assertEqual(h.ev, [("start", "dictate"), ("stop", "key release")], spec)
             self.assertEqual(h.m.state, "idle")
+
+    def test_lock_off_other_keys_still_cancel_as_a_shortcut(self):
+        h = HK(handsfree="none")
+        h.down(LCTRL, LALT)
+        self.assertFalse(h.down(0x54))                      # T: a real shortcut (Ctrl+Alt+T) goes through
+        self.assertEqual(h.ev, [("start", "dictate"), ("cancel", "shortcut")])
+        self.assertEqual(h.m.state, "suppressed")
+        h.up(0x54, LALT, LCTRL)
+        self.assertEqual(h.m.state, "idle")
+
+    def test_lock_on_with_another_key_space_is_a_shortcut(self):
+        h = HK(handsfree="tab")                             # lock on Tab: Space is not special
+        h.down(LCTRL, LALT)
+        self.assertFalse(h.down(SPACE))
+        self.assertEqual(h.ev, [("start", "dictate"), ("cancel", "shortcut")])
 
     def test_known_and_unknown_keys(self):
         h = HK(handsfree="tab")
@@ -93,7 +112,8 @@ class HandsfreeKey(unittest.TestCase):
         h = HK()
         h.m.set_handsfree_key("none")
         h.down(LCTRL, LALT)
-        self.assertFalse(h.down(SPACE))
+        self.assertTrue(h.down(SPACE))                      # lock off: swallowed, the recording keeps going
+        self.assertEqual(h.m.state, "hold")
         h.up(SPACE, LALT, LCTRL)
         h.m.set_handsfree_key("space")
         h.ev.clear()
@@ -228,16 +248,16 @@ class LockedPill(_App):
         a = self.app
         self.start()
         a._do_handsfree()
-        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Hands-free - Ctrl+Alt to stop"))
+        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Press Ctrl+Alt to stop"))
         a._do_stop("lock stop")
         a.cfg.set("hotkey", "ctrl+shift", save=False)
         self.start()
         a._do_handsfree()
-        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Hands-free - Ctrl+Shift to stop"))
+        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Press Ctrl+Shift to stop"))
         a._do_cancel("esc")
         self.start("command")
         a._do_handsfree()
-        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Hands-free - Ctrl+Win to stop"))
+        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Press Ctrl+Win to stop"))
         a._do_cancel("esc")
 
     def test_locked_before_the_pill_timer(self):
@@ -245,7 +265,7 @@ class LockedPill(_App):
         a._do_start()
         a._do_handsfree()                                   # Space within 0.12 s of key-down
         time.sleep(0.3)
-        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Hands-free - Ctrl+Alt to stop"))
+        self.assertEqual(a.overlay.calls[-1], ("handsfree", "Press Ctrl+Alt to stop"))
         a._do_cancel("esc")
 
     def test_handsfree_ignored_when_not_recording(self):
@@ -577,17 +597,17 @@ class HandsfreeLabelFits(unittest.TestCase):
 
     def test_width_and_room(self):
         ov, O = self.ov, self.O
-        label = "Hands-free - Ctrl+Alt to stop"
-        self.assertLessEqual(ov._target_width("handsfree", label), O.MAX_PILL_W)
-        self.assertLessEqual(ov._target_width("handsfree", "Hands-free - Ctrl+Alt+Shift+Win to stop " * 3),
-                             O.MAX_PILL_W)
-        long = "x" * 80
-        self.assertGreater(ov._label_width(long, "handsfree"), ov._label_width(long, "recording"))
-        self.assertEqual(ov._label_width("casual · Discord"), ov._label_width("casual · Discord", "recording"))
+        cap = O.WIDTHS["handsfree"] + O.LABEL_MAX_W + 12
+        self.assertLessEqual(cap, O.MAX_PILL_W)
+        for label in ("Press Ctrl+Alt to stop", "Press Ctrl+Shift+Alt to stop",
+                      "Press Ctrl+Alt+Shift+Win to stop " * 3):
+            self.assertLessEqual(ov._target_width("handsfree", label), cap, label)
+        # the locked pill grows with its label, like the recording pill with a style label
+        self.assertGreater(ov._target_width("handsfree", "Press Ctrl+Alt to stop"), O.WIDTHS["handsfree"])
 
     def test_paints(self):
         ov, O = self.ov, self.O
-        ov._apply_state("handsfree", "Hands-free - Ctrl+Alt to stop")
+        ov._apply_state("handsfree", "Press Ctrl+Alt to stop")
         for a in (ov._fade, ov._wanim, ov._lanim, ov._xanim):
             if a.state() == a.State.Running:
                 a.setCurrentTime(a.duration())

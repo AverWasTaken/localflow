@@ -174,7 +174,7 @@ at most once a minute.
 | Action | Keys |
 |---|---|
 | Dictate (push-to-talk) | Hold **Ctrl+Alt** (either side), speak, release |
-| Hands-free | While holding Ctrl+Alt, tap **Space**, let go and keep talking. The pill shows a lock and "Hands-free - Ctrl+Alt to stop". Press Ctrl+Alt again to stop |
+| Hands-free | While holding Ctrl+Alt, tap **Space**, let go and keep talking. The pill shows a lock and "Press Ctrl+Alt to stop". Press Ctrl+Alt again to stop |
 | Cancel | **Esc** while recording |
 | Command mode | Hold **Ctrl+Win** and say an instruction (rewrites selected text, or writes at the cursor) |
 | Paste last transcript | **Alt+Shift+Z** |
@@ -183,7 +183,7 @@ at most once a minute.
 The hands-free lock plays the start sound (the speakers are unmuted for it, then muted again) and its pill says
 how to stop. If you lock it by accident, turn it off in Settings > General ("Hands-free lock with Space") or set
 `"handsfree_key": "none"` in the config file (`"off"` and `""` work too). With the lock off, Space while holding the
-keys counts like any other key: the recording is cancelled and the key goes to the app. `handsfree_key` can also be
+keys is ignored: the recording keeps going and no space is typed. `handsfree_key` can also be
 `"tab"`, `"enter"` or `"backspace"`; any other name means Space.
 
 Recordings under 0.3 s or silent are dropped. Utterances under 4 words skip the LLM (but still get the style's

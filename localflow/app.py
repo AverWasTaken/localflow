@@ -447,10 +447,10 @@ class LocalFlowApp:
         return "Command" if self._mode == "command" else self._style_label()
 
     def _handsfree_label(self) -> str:
-        """Locked pill: how to stop it ("Hands-free - Ctrl+Alt to stop")."""
+        """Locked pill: how to stop it ("Press Ctrl+Alt to stop"). The lock icon already says hands-free."""
         spec = self.cfg.get("command_mode.hotkey", "ctrl+win") if self._mode == "command" else \
             self.cfg.get("hotkey", "ctrl+alt")
-        return f"Hands-free - {fmt_chord(spec) or 'the hotkey'} to stop"
+        return f"Press {fmt_chord(spec) or 'the hotkey'} to stop"
 
     def _show_recording(self, rid: int) -> None:
         # only show UI if the user is still holding (not a Ctrl+Alt+<key> shortcut)

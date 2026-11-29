@@ -7,12 +7,12 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 ### Changed
 
 - The hands-free lock (Space while holding the keys) is easier to notice: the locked pill says how to stop it
-  ("Hands-free - Ctrl+Alt to stop", with your hotkey), and its sound is now audible. Before, it played into the
+  ("Press Ctrl+Alt to stop", with your hotkey), and its sound is now audible. Before, it played into the
   speakers that are muted while dictating. The sound when a locked recording ends waits a little longer for the
   speakers to come back.
 - The hands-free lock can be turned off: Settings > General > "Hands-free lock with Space", or
   `"handsfree_key": "none"` (also `"off"` or `""`) in the config file. With the lock off, Space while holding the
-  keys cancels the recording like any other shortcut.
+  keys is ignored: the recording keeps going and no space is typed.
 - The log has one line for every recording that ends: its number, mode, how it ended (key release, watchdog resync,
   lock stop, Esc, shortcut, max duration, too short, game mode, paused), the seconds from key-down to stop and
   whether it was locked. Turning the hands-free lock on and off is logged too. No dictated text is written.

@@ -160,7 +160,8 @@ def _handsfree_text(key: str) -> tuple[str, str]:
     """Title + description of the hands-free lock switch for ``key`` ("Space")."""
     return (f"Hands-free lock with {key}",
             f"While holding the keys, tap {key} to keep recording without holding. The pill then says how to stop: "
-            "press the keys again, or Esc to cancel. Turn this off if you lock it by accident.")
+            "press the keys again, or Esc to cancel. Turn this off if you lock it by accident: Space is then ignored "
+            "while you hold the keys.")
 
 
 class SettingsWindow(QWidget):
