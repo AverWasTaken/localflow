@@ -16,9 +16,12 @@ An output word is supported when
   - it is a dictionary word replacing a similar-sounding spoken word (sky -> Skye, "a j" -> AJ; NOT an unrelated
     word: slash -> Fifine),
   - the region sounds the same as the spoken words it replaces: a speech-to-text mishearing the model repaired
-    ("next weak" -> "next week", "a desert" -> "a dessert", "pie torch" -> "PyTorch"). "Sounds the same" is a strict
-    spelling-rule test (sound_skeleton: equal consonant skeleton of 2+ sounds, at most 3 words a side, no digits), so
-    "pitch yaw" -> "YAPAC" or "unhelped" -> "helpers" still go back (cleanup.keep_words_sound_alike), or
+    ("next weak" -> "next week", "a desert" -> "a dessert", "pie torch" -> "PyTorch"). "Sounds the same" means the
+    same consonant skeleton from spelling rules, vowels ignored (sound_skeleton: 2+ sounds, at most 3 words a side, no
+    digits), so "pitch yaw" -> "YAPAC" or "unhelped" -> "helpers" still go back. It never applies to a dictionary or
+    settings word or a name (a word capitalized mid-sentence in the transcript): Mr. Leek stays Leek. Vowels are
+    ignored, so cat -> cut would pass too; that relies on the model not making such swaps
+    (cleanup.keep_words_sound_alike), or
   - the user's own settings ask for it (replacement / snippet targets, abbreviations, word_map values, the words of a
     custom style prompt or custom style examples), so a rule like "replace AJ with Aiden Morales" keeps working.
 
@@ -315,6 +318,7 @@ class _Ctx:
     vocab_words: set
     settings_words: set
     sound_alike: bool = False
+    protected: set = field(default_factory=set)     # spoken words the sound-alike rule never replaces (names, dictionary)
 
 
 def _sound_word(w: str) -> str:
@@ -362,7 +366,8 @@ def _region_ok(r_c: list[str], o_c: list[str], r_surf: list[str], o_surf: list[s
                ctx: _Ctx) -> Optional[Counter]:
     """Counter of pool words this region uses if every output word is supported, else None."""
     take = _words_supported(r_c, o_c, r_surf, o_surf, pool, ctx)
-    if take is None and ctx.sound_alike and _sounds_alike(r_surf, o_surf):
+    if (take is None and ctx.sound_alike and not any(w in ctx.protected for w in r_surf)
+            and _sounds_alike(r_surf, o_surf)):
         return Counter()
     return take
 
@@ -408,6 +413,9 @@ def _words_supported(r_c: list[str], o_c: list[str], r_surf: list[str], o_surf: 
 
 
 # --------------------------------------------------------------------------- text edits
+_HONORIFIC_RE = re.compile(r"\b(?:mr|mrs|ms|mx|dr|prof|st|sr|jr)\.\s*$", re.I)    # "Mr. Leek": Leek is a name
+
+
 def _sentence_start(text: str, pos: int) -> bool:
     j = pos - 1
     while j >= 0 and text[j] in " \t\"'“‘(*-`":
@@ -502,9 +510,13 @@ def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike
     settings_words: set = set()
     for t in settings_text or []:
         settings_words.update(w for w in _canon_phrase(str(t), {}, {}) if w not in _STOP and not w.isdigit())
-    ctx = _Ctx({}, vocab_words, settings_words, bool(sound_alike))
     keep_case = {v.lower() for v in vocab} | {t[0].lower() for t in r.toks
                                               if t[0][:1].isupper() and not _sentence_start(raw, t[1])}
+    # the sound-alike rule never swaps away a dictionary / settings word or a name said mid-sentence
+    names = {t[0].lower() for t in r.toks if t[0][:1].isupper()
+             and (not _sentence_start(raw, t[1]) or _HONORIFIC_RE.search(raw[:t[1]]))}
+    protected = vocab_words | settings_words | {_alnum(k.replace("’", "").replace("'", "")) for k in keep_case | names}
+    ctx = _Ctx({}, vocab_words, settings_words, bool(sound_alike), protected - {"i"})
 
     rw = [c[0] for c in r.canon]
     ow = [c[0] for c in o.canon]

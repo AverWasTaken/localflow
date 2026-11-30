@@ -66,6 +66,31 @@ class KeepsRepairedMishearings(unittest.TestCase):
         self.assertEqual(fix("we need some room to spare", "We need some rude despair."), "We need some room to spare.")
 
 
+class NamesAndDictionaryProtected(unittest.TestCase):
+    """The sound-alike rule never swaps away a dictionary word or a name, even when the model's word sounds the same."""
+
+    def test_dictionary_word(self):
+        out = keepwords.repair("call Dawn tomorrow", "Call down tomorrow.", ["Dawn"], ABBR, {}, ())[0]
+        self.assertEqual(out, "Call Dawn tomorrow.")
+
+    def test_name_mid_sentence(self):
+        self.assertEqual(fix("ask Ryan about it", "Ask rain about it."), "Ask Ryan about it.")
+        self.assertEqual(fix("tell Ken the build failed", "Tell can the build failed."), "Tell Ken the build failed.")
+
+    def test_name_after_honorific(self):
+        self.assertEqual(fix("the plumber Mr. Leek will come by Tuesday", "The plumber Mr. Leak will come by Tuesday."),
+                         "The plumber Mr. Leek will come by Tuesday.")
+        self.assertEqual(fix("send it to Mr. Wright", "Send it to Mr. Right."), "Send it to Mr. Wright.")
+
+    def test_settings_word(self):
+        out = keepwords.repair("ping Payne about the logs", "Ping pain about the logs.", [], ABBR, {},
+                               ["replace payne with Payne Industries"])[0]
+        self.assertEqual(out, "Ping Payne about the logs.")
+
+    def test_sentence_start_capital_is_not_a_name(self):
+        self.assertEqual(fix("Next weak works for me", "Next week works for me."), "Next week works for me.")
+
+
 class Setting(unittest.TestCase):
     RAW = "I'll reschedule my dentist appointment for next weak so we can meet"
     OUT = "I'll reschedule my dentist appointment for next week so we can meet."

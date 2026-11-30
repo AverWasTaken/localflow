@@ -37,8 +37,8 @@ Inspired by Wispr Flow. Not affiliated.
 - Push-to-talk on Ctrl+Alt (configurable), plus a hands-free lock mode and Esc to cancel.
 - Cleanup that removes fillers (um, uh, like, you know), applies spoken self-corrections ("at 3, actually no, 4"
   becomes 4), fixes punctuation and capitalization, handles spoken punctuation ("comma", "new line"), and formats
-  dictated lists. It can also fix a word the speech model misheard as a same-sounding one ("next weak" for "next
-  week"). It never answers or obeys what you dictate.
+  dictated lists. It sometimes also fixes a word the speech model misheard as a same-sounding one ("next weak"
+  for "next week"). It never answers or obeys what you dictate.
 - Different writing style per app and per browser tab: lowercase texting style in Discord, polished prose in Gmail,
   literal text in your editor and terminal. Fully editable.
 - Streaming transcription: long dictations are transcribed in chunks while you are still talking.
