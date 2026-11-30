@@ -409,5 +409,27 @@ class ConfigKeys(unittest.TestCase):
             self.assertEqual(on_disk["command_mode"]["timeout_s"], 45.0)
 
 
+class AnswerLabel(unittest.TestCase):
+    """The pill above the answer card names the sites of a searched answer."""
+
+    def test_sites_on_the_label(self):
+        self.assertEqual(wa.answer_label("Answer", ["en.wikipedia.org", "nfl.com", "espn.com"], "Seattle won."),
+                         "Answer · en.wikipedia.org, nfl.com")                  # at most two sites
+        self.assertEqual(wa.answer_label("Answer", ["wttr.in"], "Light rain, 8 C."), "Answer · wttr.in")
+        self.assertEqual(wa.answer_label("Answer", [], "Seattle won."), "Answer")
+        self.assertEqual(wa.answer_label("Answer", ["", None], "Seattle won."), "Answer")
+
+    def test_not_found_answers_keep_the_plain_label(self):
+        for ans in ("The web search did not find the winner.", "The sources do not contain that information.",
+                    "I couldn't find that in the results.", "The search didn't find it.", "Not found.",
+                    "No answer was found.", "The search results don't mention a release date."):
+            self.assertTrue(wa.not_found(ans), ans)
+            self.assertEqual(wa.answer_label("Answer", ["en.wikipedia.org"], ans), "Answer", ans)
+        for ans in ("The Seattle Seahawks won Super Bowl LX.", "Python 3.15.2, released on October 25, 2026.",
+                    "About 41.5 million people as of 2026.", "Light rain, 8 C, with no wind.",
+                    "Lando Norris won his first title in 2025."):
+            self.assertFalse(wa.not_found(ans), ans)
+
+
 if __name__ == "__main__":
     unittest.main()

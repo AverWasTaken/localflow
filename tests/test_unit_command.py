@@ -881,9 +881,24 @@ class WebQuestionFlow(AppBase):
         raw = a.history.list()[0]["raw"]
         self.assertIn("[answer, web: searxng]", raw)
         self.assertIn("[sources: en.wikipedia.org, nfl.com]", raw)
+        self.assertEqual(a.overlay.labels[-1], "Answer · en.wikipedia.org, nfl.com")    # the pill names the sites
         self.assertEqual(fs.queries, ["super bowl 2026 winner"])
         self.assertIn("<sources>", self.bodies[-1]["messages"][-1]["content"])
         self.assertEqual(self.inserted, [])
+        self.assertGateIdle()
+
+    def test_search_that_found_nothing_keeps_the_plain_pill(self):
+        a = self.app
+        self.web_on()
+        self.real_cleaner(["SEARCH: super bowl 2026 winner", "The web search did not find the winner."])
+        fs = twa.FakeSearch([websearch.Result("Super Bowl LX - Wikipedia", "https://en.wikipedia.org/wiki/Super_Bowl_LX",
+                                              "Super Bowl LX is the championship game")])
+        a._web_searcher = lambda: fs
+        self.say("Who won the last Super Bowl?")
+        self.speak("command")
+        self.assertEqual(a.overlay.answers[-1][1], "The web search did not find the winner.")
+        self.assertEqual(a.overlay.labels[-1], "Answer")        # nothing was taken from the sites
+        self.assertIn("[answer, web: searxng]", a.history.list()[0]["raw"])     # the history still says it searched
         self.assertGateIdle()
 
     def test_search_failure_answers_from_memory_end_to_end(self):
@@ -894,6 +909,7 @@ class WebQuestionFlow(AppBase):
         self.say("Who won the last Super Bowl?")
         self.speak("command")
         self.assertEqual(a.overlay.answers[-1][1], "The Kansas City Chiefs, as far as I know.")
+        self.assertEqual(a.overlay.labels[-1], "Answer")        # from memory: no sites on the pill
         raw = a.history.list()[0]["raw"]
         self.assertIn("[answer]", raw)
         self.assertNotIn("web:", raw)

@@ -27,7 +27,7 @@ from .hotkey import HotkeyManager
 from .inserter import (capture_selection, focus_window, foreground_hwnd, insert_text, is_external_target,
                        set_clipboard_text, wait_modifiers_released)
 from .outmute import OutputMuter, WinEndpoints
-from .overlay import Overlay
+from .overlay import ANSWER_LABEL, Overlay
 from .paths import LOG_PATH, MODELS_DIR
 from .pipeline import Pipeline
 from .streaming import StreamSession
@@ -842,7 +842,11 @@ class LocalFlowApp:
         if spoken_s > 0:        # keep the card up while the answer is read out
             duration_ms = max(duration_ms, int(spoken_s * 1000) + 2000)
         self._answer_until = time.monotonic() + duration_ms / 1000.0     # before the gate is released (finally)
-        self.overlay.show_answer(question, ans, duration_ms)    # shown even with ui.overlay off, like errors
+        label = webanswer.answer_label(ANSWER_LABEL, web.domains, ans) if web is not None and web.searched else ""
+        if label and label != ANSWER_LABEL:     # searched: the pill above the card names the sites it came from
+            self.overlay.show_answer(question, ans, duration_ms, label)
+        else:
+            self.overlay.show_answer(question, ans, duration_ms)    # shown even with ui.overlay off, like errors
 
     def _speak_answer(self, rid, ans: str) -> float:
         """Read a question's answer aloud (command_mode.speak_answers). Seconds of speech expected, 0 = not spoken."""

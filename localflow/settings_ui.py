@@ -378,7 +378,8 @@ class SettingsWindow(QWidget):
                   "\"15% tip on 84 dollars\", the AI writes a small Python script and LocalFlow runs it, so the "
                   "number is computed exactly instead of guessed.", self.calc_sw)
         self.web_sw = Switch()
-        c.add_row("Search the web for questions", "The question text is sent to the search service.", self.web_sw)
+        c.add_row("Search the web for questions", "Your question is sent to a search service and the top two "
+                  "result pages are opened. Questions about selected text never search.", self.web_sw)
         self.searxng_edit = QLineEdit()
         self.searxng_edit.setPlaceholderText("http://host:8888")
         self.searxng_edit.setFixedWidth(CONTROL_W)

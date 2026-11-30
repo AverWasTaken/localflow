@@ -153,7 +153,8 @@ class Window(unittest.TestCase):
         cfg, w = self.make()
         w.reload()
         texts = [lb.text() for lb in w.findChildren(QLabel)]
-        for t in ("Search the web for questions", "The question text is sent to the search service.",
+        for t in ("Search the web for questions", "Your question is sent to a search service and the top two result pages are opened. "
+                  "Questions about selected text never search.",
                   "SearXNG address (optional)"):
             self.assertIn(t, texts)
         self.assertFalse(w.web_sw.isChecked())                      # off by default

@@ -8,8 +8,9 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 
 - Web search for command-mode questions, off by default: Settings > General > Command mode > "Search the web for
   questions" (`command_mode.web_search`). When a question needs current facts, the local AI searches first and
-  answers only from the results; the pill says "Searching the web…" and "Reading results…" meanwhile, and the
-  history entry is marked `[answer, web: <provider>]` with the sites used. Your own SearXNG instance
+  answers only from the results; the pill says "Searching the web…" and "Reading results…" meanwhile. For a searched
+  answer the pill above the card names the sites it came from ("Answer · wikipedia.org, nfl.com"), and the history
+  entry is marked `[answer, web: <provider>]` with the sites used. Your own SearXNG instance
   ("SearXNG address (optional)", `command_mode.searxng_url`) is tried first, with its direct answers and infoboxes
   ahead of the results; without one, or when it fails, DuckDuckGo, Bing and Wikipedia are used (keyless), and
   weather questions go to wttr.in. Start a question with "search", "look up" or "google" to force a search, or "no

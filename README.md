@@ -351,8 +351,9 @@ Changing `stt.*` settings during a game is applied when the game closes.
 Off by default. Turn it on in Settings > General > Command mode > **Search the web for questions** (or
 `"web_search": true` in the `command_mode` section of config.json). Then a command-mode question that needs current
 facts ("who won the game last night?", "what's the weather in Paris tomorrow?") is looked up first and the local AI
-answers from the results. The pill says "Searching the web…" and then "Reading results…" while it works, and the
-history entry is marked `[answer, web: <provider>]` with the sites the answer came from.
+answers from the results. The pill says "Searching the web…" and then "Reading results…" while it works. For a
+searched answer the pill above the card names the sites it came from ("Answer · wikipedia.org, nfl.com"), and the
+history entry is marked `[answer, web: <provider>]` with those sites.
 
 - **What is sent.** The search query (the question as you said it, and a short search wording the local AI writes
   from it) goes to the search service, and the top result pages (`search_pages`, default 2) are downloaded to read

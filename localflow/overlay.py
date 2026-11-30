@@ -146,7 +146,7 @@ class _Card:
 
 class Overlay(QWidget):
     _sig_state = Signal(str, str)
-    _sig_answer = Signal(str, str, int)
+    _sig_answer = Signal(str, str, int, str)
     _sig_reposition = Signal()
     clicked = Signal()                  # left click inside the pill while the "update" state shows
 
@@ -248,14 +248,16 @@ class Overlay(QWidget):
         Any state other than "answer" collapses a visible answer card."""
         self._sig_state.emit(str(state), str(text))
 
-    def show_answer(self, question: str, answer: str, duration_ms: int) -> None:
+    def show_answer(self, question: str, answer: str, duration_ms: int, label: str = ANSWER_LABEL) -> None:
         """Thread-safe. Show ``answer`` in a card under the pill (``question`` as a muted line above it) and hide
-        after ``duration_ms``. Works from hidden, and replaces a card that is already showing."""
+        after ``duration_ms``. Works from hidden, and replaces a card that is already showing. ``label`` is the
+        pill's text above the card: "Answer", or "Answer · wikipedia.org, nfl.com" for a searched answer (elided
+        at the pill's maximum width)."""
         try:
             ms = int(duration_ms)
         except Exception:
             ms = ANSWER_DEFAULT_MS
-        self._sig_answer.emit(str(question or ""), str(answer or ""), ms)
+        self._sig_answer.emit(str(question or ""), str(answer or ""), ms, str(label or ANSWER_LABEL))
 
     def push_level(self, level: float) -> None:
         """Thread-safe, lock-free. level = raw RMS (0..1) of the latest audio block."""
@@ -441,8 +443,9 @@ class Overlay(QWidget):
         elif state == "update":
             self._auto.start(int(UPDATE_SECS * 1000))
 
-    def _apply_answer(self, question: str, answer: str, duration_ms: int) -> None:
+    def _apply_answer(self, question: str, answer: str, duration_ms: int, label: str = ANSWER_LABEL) -> None:
         answer = " ".join(str(answer).split())
+        label = " ".join(str(label or "").split()) or ANSWER_LABEL
         question = " ".join(str(question).split())
         if not answer:
             return
@@ -463,7 +466,7 @@ class Overlay(QWidget):
             self._card = card
             self._swap = 1.0
             self._lift, self._card_a, self._card_rise = 0.0, 0.0, CARD_RISE
-        self._enter("answer", ANSWER_LABEL)
+        self._enter("answer", label)
         if self._lift < 1.0 or self._card_a < 1.0 or self._lanim.state() == QVariantAnimation.Running:
             self._start_lift("in")
         self._auto.start(max(1000, int(duration_ms)))

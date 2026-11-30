@@ -28,9 +28,10 @@ class FakeOverlay:
     def set_state(self, state, text=""):
         self.calls.append((state, text))
 
-    def show_answer(self, question, answer, duration_ms):
+    def show_answer(self, question, answer, duration_ms, label="Answer"):
         self.calls.append(("answer", answer))
         self.answers = getattr(self, "answers", []) + [(question, answer, duration_ms)]
+        self.labels = getattr(self, "labels", []) + [label]     # the pill's text above the card
 
     def push_level(self, lvl):
         pass

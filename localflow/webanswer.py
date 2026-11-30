@@ -153,6 +153,27 @@ def sources_block(results: list[Result], max_chars: int = SOURCES_CHARS) -> str:
     return "\n\n".join(parts)
 
 
+_NOT_FOUND_RE = re.compile(
+    r"\b(?:search|sources?|results?|web)\b[^.!?]{0,60}\b(?:did\s*n[o']t|didnt|do\s*n[o']t|does\s*n[o']t|"
+    r"could\s*n[o']t|couldnt|no)\b[^.!?]{0,40}\b(?:find|found|contain|include|have|mention|say|give|answer)"
+    r"|\b(?:could\s*n[o']t|couldnt|did\s*n[o']t|didnt|unable\s+to|can(?:no|')t)\s+find\b"
+    r"|\bno(?:thing|t)?\s+(?:answer\s+)?(?:was\s+)?found\b", re.I)
+
+
+def not_found(answer: str) -> bool:
+    """The answer says the web search did not find it (the answer prompt asks for that instead of a guess)."""
+    return bool(_NOT_FOUND_RE.search(answer or ""))
+
+
+def answer_label(base: str, sites: list[str], answer: str = "", n: int = 2) -> str:
+    """Text of the pill above the answer card: "Answer · wikipedia.org, nfl.com" for an answer taken from web
+    sources (at most ``n`` sites), plain ``base`` when there are none or the answer says nothing was found."""
+    sites = [s for s in (sites or []) if s][:n]
+    if not sites or not_found(answer):
+        return base
+    return f"{base} · {', '.join(sites)}"
+
+
 def tidy(text: str) -> str:
     """A searched answer after ask.tidy_answer: no URLs or [1] style source markers on the card."""
     s = _URL_RE.sub("", text or "")
