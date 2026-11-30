@@ -3,7 +3,9 @@
 LocalFlow keeps one speech model on disk. Switching engines downloads the new model, loads it and only then removes
 the files of the old engine, and only files listed in the manifest (``%APPDATA%\\LocalFlow\\speech-models.json``):
 the ones LocalFlow downloaded itself. A Whisper model that was already in the shared Hugging Face cache before
-LocalFlow wanted it (another app, an older LocalFlow, the user) is never listed, so never removed.
+LocalFlow wanted it (another app, an older LocalFlow, the user) is never listed, so never removed on its own. A switch
+to Parakeet offers to remove such a model too (a checkbox in the confirm dialog, on by default): only the configured
+Whisper model and the CPU fallback model, only their ``models--<org>--<name>`` folders (``untracked_whisper``).
 
 - Parakeet: pinned files (``parakeet.FILES``) in ``models/parakeet-tdt-0.6b-v3-int8`` through ``modeldl.download``
   (resumable, size + SHA-256 checked).
@@ -56,6 +58,11 @@ def label(engine: str, whisper_model: str = "") -> str:
     if engine == "parakeet":
         return parakeet.PARAKEET_LABEL
     return f"Whisper {whisper_model}".strip()
+
+
+def short_label(engine: str) -> str:
+    """Engine name for the pill ("Parakeet" / "Whisper"); tray, Settings and dialogs use ``label``."""
+    return "Parakeet" if engine == "parakeet" else "Whisper"
 
 
 def whisper_repo(name: str) -> str:
@@ -111,12 +118,15 @@ def whisper_cached(name: str, hub: Optional[Path] = None) -> bool:
 
 
 def _dir_size(p: Path) -> int:
+    """Bytes in a folder. Symlinks are skipped: in the Hugging Face cache the snapshot files link to the blobs."""
     n = 0
     try:
         for root, _dirs, files in os.walk(p):
             for f in files:
+                fp = os.path.join(root, f)
                 try:
-                    n += os.path.getsize(os.path.join(root, f))
+                    if not os.path.islink(fp):
+                        n += os.path.getsize(fp)
                 except OSError:
                     pass
     except OSError:
@@ -221,6 +231,68 @@ def remove_downloaded(engine: str, manifest: Optional[Path] = None, models_dir: 
         _forget(path, manifest)
         removed.append(path)
         log.info("speech models: removed %s %s (%s)", engine, e.get("name"), path)
+    return removed
+
+
+# ----------------------------------------------------------------------------- Whisper models from before the manifest
+def _has_snapshot(d: Path) -> bool:
+    try:
+        return any((s / "model.bin").is_file() for s in (d / "snapshots").iterdir())
+    except OSError:
+        return False
+
+
+def untracked_whisper(names, manifest: Optional[Path] = None, hub: Optional[Path] = None) -> list[dict]:
+    """Whisper models among ``names`` (the configured model, the CPU fallback model) that are in the Hugging Face
+    cache but not in the manifest: LocalFlow 1.6 and older downloaded them before it kept track (or another app did).
+    Returns ``{"name", "repo", "path", "size"}`` per repo folder, in the order of ``names``; ``size`` is what the
+    folder really takes on disk. A switch to Parakeet offers to remove them (``remove_untracked_whisper``)."""
+    from .stt import MODEL_REPOS
+    listed = {os.path.normcase(str(e.get("path"))) for e in entries(None, manifest)}
+    out, seen = [], set()
+    for name in names:
+        name = str(name or "")
+        if not name or name not in MODEL_REPOS:
+            continue
+        repo = MODEL_REPOS[name]
+        d = repo_dir(repo, hub)
+        key = os.path.normcase(str(d))
+        if key in seen or key in listed or not _has_snapshot(d):
+            continue
+        seen.add(key)
+        out.append({"name": name, "repo": repo, "path": str(d), "size": _dir_size(d)})
+    return out
+
+
+def remove_untracked_whisper(found: list[dict], hub: Optional[Path] = None) -> list[str]:
+    """Delete the repo folders ``untracked_whisper`` returned, and nothing else: only a ``models--<org>--<name>``
+    folder of a known faster-whisper repo directly inside the Hugging Face cache. Returns what was removed."""
+    from .stt import MODEL_REPOS
+    repos = set(MODEL_REPOS.values())
+    base = Path(hub if hub is not None else hub_cache())
+    try:
+        base_key = os.path.normcase(str(base.resolve()))
+    except OSError:
+        return []
+    removed = []
+    for e in found:
+        repo, p = str(e.get("repo") or ""), Path(str(e.get("path") or ""))
+        try:
+            inside = os.path.normcase(str(p.parent.resolve())) == base_key and not p.is_symlink()
+        except OSError:
+            inside = False
+        if repo not in repos or p.name != "models--" + repo.replace("/", "--") or not inside:
+            log.warning("speech models: not removing %s (not a Whisper model folder of the Hugging Face cache)", p)
+            continue
+        if not p.is_dir():
+            continue
+        try:
+            shutil.rmtree(p)
+        except OSError as ex:
+            log.warning("speech models: could not remove %s (%s)", p, ex)
+            continue
+        removed.append(str(p))
+        log.info("speech models: removed Whisper %s from the Hugging Face cache (%s)", e.get("name"), p)
     return removed
 
 

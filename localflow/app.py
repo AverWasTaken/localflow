@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime
@@ -1176,7 +1177,7 @@ class LocalFlowApp:
                     log.exception("speech model failed to load")
                     self._fail_status = self._speech_fail_text(e)
                     self._set_status(self._fail_status, "error")
-                    self._end_loading("error", self._fail_status, force=True)
+                    self._end_loading("error", self._speech_fail_pill(e), force=True)
                     return
                 try:   # load the VAD used for chunked transcription now, not on the first long dictation
                     from faster_whisper.vad import get_vad_model
@@ -1362,16 +1363,27 @@ class LocalFlowApp:
 
     @staticmethod
     def _speech_fail_text(e: Exception) -> str:
+        """Tray text (``_fail_status``) of a speech model that failed to load."""
         if isinstance(e, modeldl.DownloadCancelled):
             return "Speech model download stopped - it resumes on the next start"
         if isinstance(e, modeldl.DownloadError):
             return "Speech model download failed - see log (it resumes on the next start)"
         return "Speech model failed to load - see log"
 
+    @classmethod
+    def _speech_fail_pill(cls, e: Exception) -> str:
+        """Pill text of the same failure (the pill fits about 308 px of text)."""
+        if isinstance(e, modeldl.DownloadError) and not isinstance(e, modeldl.DownloadCancelled):
+            return "Speech model download failed - see log"
+        return cls._speech_fail_text(e)
+
     def _on_stt_stage(self, text: str) -> None:
-        """Transcriber.load callback: download vs load from disk (only while a loading pill is up)."""
+        """Transcriber.load callback: download vs load from disk (only while a loading pill is up). A download
+        percent shows short on the pill ("Downloading speech model… 42%"); the tray keeps the full text."""
         if self._loading_msg and not self._game_ui:
-            self._show_loading(text, self._speech_tray(text))
+            m = re.search(r"(\d+)%", text)
+            pill = f"Downloading speech model... {m.group(1)}%" if m else text
+            self._show_loading(pill, self._speech_tray(text))
 
     def _end_loading(self, state: str, text: str, force: bool = False) -> None:
         """Replace the loading pill with a short result toast. Skipped while a dictation owns the pill (the
@@ -1731,7 +1743,7 @@ class LocalFlowApp:
         grp.setExclusive(True)
         engine, model = self.speech_choice()
         lang = self.cfg.get("stt.language", "en")
-        p_label = f"{parakeet.PARAKEET_LABEL} (default)"
+        p_label = f"{parakeet.PARAKEET_LABEL} (recommended)"
         if not parakeet.supports_language(lang):
             p_label = f"{parakeet.PARAKEET_LABEL} (no {self._language_name(lang)})"
         for eng, text in (("parakeet", p_label), ("whisper", f"Whisper {model}")):
@@ -1740,11 +1752,12 @@ class LocalFlowApp:
             act.setChecked(eng == engine)
             grp.addAction(act)
             act.triggered.connect(lambda _=False, e=eng: self._tray_switch(e))
+            act.setEnabled(self._switch is None)
         st = self._switch
         self.speech_menu.addSeparator()
         if st is not None:
             self.speech_menu.addAction(self.speech_switch_text()[:70]).setEnabled(False)
-            self.speech_menu.addAction("Cancel the switch").triggered.connect(self.cancel_speech_switch)
+            self.speech_menu.addAction("Cancel switch").triggered.connect(self.cancel_speech_switch)
         a = self.speech_menu.addAction("Speech recognition settings...")
         a.triggered.connect(lambda: self.show_settings("general"))
 
@@ -1783,41 +1796,103 @@ class LocalFlowApp:
                     f"{sttmodels.fmt_size(total)})" if total else f"Downloading {st['label']}...")
         return f"Loading {st['label']}..."
 
-    def speech_switch_question(self, engine: str, whisper_model: str = "") -> tuple[str, str]:
-        """(headline, details) of the confirm dialog for switching to ``engine``."""
+    def _whisper_names_text(self, names) -> str:
+        """["large-v3-turbo", "small.en"] -> "Whisper large-v3-turbo and the small CPU model"."""
+        model = self.speech_choice()[1]
+        cpu = str(self.cfg.get("stt.cpu_fallback_model", "small.en") or "small.en")
+        parts = []
+        for n in dict.fromkeys(names):
+            parts.append("the small CPU model" if n == cpu and n != model else f"Whisper {n}")
+        if len(parts) > 1 and parts[0] == "the small CPU model":
+            parts.append(parts.pop(0))
+        return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+    def untracked_speech_models(self, engine: str) -> list[dict]:
+        """Whisper models a switch to ``engine`` may also remove although LocalFlow's manifest doesn't list them: the
+        configured Whisper model and the CPU fallback model when they are in the Hugging Face cache from before the
+        manifest (1.6 and older) or from another app. Only for a switch from Whisper to Parakeet."""
+        cur_engine, cur_model = self.speech_choice()
+        if engine != "parakeet" or cur_engine != "whisper":
+            return []
+        try:
+            return sttmodels.untracked_whisper([cur_model, self.cfg.get("stt.cpu_fallback_model", "small.en")])
+        except Exception:
+            log.warning("could not look for untracked Whisper models", exc_info=True)
+            return []
+
+    def speech_switch_checkbox(self, engine: str, found: Optional[list] = None) -> str:
+        """Text of the confirm dialog's checkbox ("" = no checkbox): "Also remove Whisper large-v3-turbo (1.6 GB)"."""
+        found = self.untracked_speech_models(engine) if found is None else found
+        if not found:
+            return ""
+        size = sum(int(e.get("size") or 0) for e in found)
+        return f"Also remove {self._whisper_names_text([e['name'] for e in found])} ({sttmodels.fmt_size(size)})"
+
+    def speech_switch_question(self, engine: str, whisper_model: str = "",
+                               found: Optional[list] = None) -> tuple[str, str]:
+        """(headline, details) of the confirm dialog for switching to ``engine``. ``found``: untracked_speech_models
+        (looked up when None); when there are some, the dialog has a checkbox and the text refers to it."""
         cur_engine, cur_model = self.speech_choice()
         whisper_model = whisper_model or cur_model
         new, old = sttmodels.label(engine, whisper_model), sttmodels.label(cur_engine, cur_model)
+        found = self.untracked_speech_models(engine) if found is None else found
         size = sttmodels.download_size(engine, whisper_model)
         if size:
-            first = f"LocalFlow downloads {new} ({sttmodels.fmt_size(size)}), loads it"
+            first, when = f"Downloads {sttmodels.fmt_size(size)}.", "Once it works"
         else:
-            first = f"{new} is already on this PC. LocalFlow loads it"
+            first, when = f"{new} is already on this PC.", "Once it loads"
         ours = sttmodels.entries(cur_engine)
         if ours:
-            extra = " and the small CPU Whisper model" if cur_engine == "whisper" and len(ours) > 1 else ""
-            first += f" and then removes {old}{extra} from this PC to keep one speech model."
-        else:
-            first += (f". {old} stays on this PC: LocalFlow did not download it (it was already in the shared "
-                      "Hugging Face cache), so it leaves it alone.")
-        rest = (f"Dictation keeps using {old} until {new} is ready. If the download or loading fails, or you cancel "
-                "it, nothing changes.")
+            if cur_engine == "whisper":
+                names = [str(e.get("name") or cur_model) for e in ours]
+                what = self._whisper_names_text(names)
+                freed = sum(sttmodels.disk_size("whisper", n) for n in dict.fromkeys(names))
+            else:
+                what, freed = old, sttmodels.disk_size(cur_engine, cur_model)
+            verb = "are" if " and " in what else "is"
+            first += (f" {when}, {what} ({sttmodels.fmt_size(freed)}) {verb} removed from this PC, so only one speech "
+                      "model stays.")
+        if found:
+            what = self._whisper_names_text([e["name"] for e in found])
+            what = what[:1].upper() + what[1:]
+            many = len(found) > 1
+            first += (f" {what} {'were' if many else 'was'} downloaded before LocalFlow kept track, or by another app. "
+                      f"{when.replace('it', sttmodels.short_label(engine))}, {'they are' if many else 'it is'} removed "
+                      "if the box below is ticked, so only one speech model stays.")
+        elif not ours:
+            disk = sttmodels.fmt_size(sttmodels.disk_size(cur_engine, cur_model))
+            if cur_engine == "whisper":
+                first += (f" {old} stays on this PC ({disk} in the Hugging Face cache): it was downloaded before "
+                          "LocalFlow kept track, or by another app, so LocalFlow leaves it alone.")
+            else:
+                first += f" {old} stays on this PC ({disk}): LocalFlow didn't download it, so it leaves it alone."
+        paras = [first, f"Dictation keeps using {old} until then. If something fails or you cancel, nothing changes."]
         if engine == "parakeet":
-            rest += (" Parakeet picks the language itself (25 European languages) and does not use Whisper's language, "
-                     "hint and prompt settings; your dictionary words are matched by sound instead.")
+            paras.append("Parakeet covers 25 European languages and detects the language itself. Dictionary words are "
+                         "matched by how they sound.")
             lang = self.cfg.get("stt.language", "en")
             if not parakeet.supports_language(lang):
-                rest += f" It does not understand {self._language_name(lang)}."
-        return f"Switch the speech model to {new}?", f"{first}\n\n{rest}"
+                paras.append(f"Parakeet does not understand {self._language_name(lang)}.")
+        return f"Switch to {new}?", "\n\n".join(paras)
 
-    def confirm_speech_switch(self, engine: str, whisper_model: str = "", parent=None) -> bool:
-        from .theme import confirm
-        head, rest = self.speech_switch_question(engine, whisper_model)
-        return confirm(parent, "Speech model", head, "Switch", rest, danger=False)
+    def confirm_speech_switch(self, engine: str, whisper_model: str = "", parent=None,
+                              found: Optional[list] = None) -> tuple[bool, bool]:
+        """The confirm dialog: (switch, also remove the untracked Whisper models in ``found``). The checkbox is only
+        there when ``found`` has some; it starts ticked (one speech model on disk)."""
+        from .theme import confirm, confirm_check
+        found = self.untracked_speech_models(engine) if found is None else found
+        head, rest = self.speech_switch_question(engine, whisper_model, found)
+        check = self.speech_switch_checkbox(engine, found)
+        if not check:
+            return confirm(parent, "Speech model", head, "Switch", rest, danger=False), False
+        return confirm_check(parent, "Speech model", head, "Switch", rest, check, checked=True, danger=False)
 
-    def select_speech_engine(self, engine: str, whisper_model: str = "", parent=None, ask: bool = True) -> str:
+    def select_speech_engine(self, engine: str, whisper_model: str = "", parent=None, ask: bool = True,
+                             remove_untracked: bool = False) -> str:
         """Tray / Settings: switch to ``engine`` ("parakeet" | "whisper") after the confirm dialog. Returns "" when the
-        switch started (or nothing needed doing), "cancelled" when the user said no, else why it can't start."""
+        switch started (or nothing needed doing), "cancelled" when the user said no, else why it can't start.
+        ``remove_untracked`` (the dialog's checkbox when it asks): once the new model loaded, also remove the Whisper
+        models of untracked_speech_models from the Hugging Face cache."""
         if engine not in ("parakeet", "whisper"):
             return f"unknown speech engine {engine!r}"
         cur_engine, cur_model = self.speech_choice()
@@ -1829,14 +1904,18 @@ class LocalFlowApp:
                 return ""
             ask = False             # picked again after a failed load: try again
         if self.game_active:
-            return "Game mode is on - switch the speech model after the game"
-        if ask and not self.confirm_speech_switch(engine, whisper_model, parent):
-            return "cancelled"
+            return "Game mode is on - switch after the game"
+        found = self.untracked_speech_models(engine) if (ask or remove_untracked) else []
+        if ask:
+            go, remove_untracked = self.confirm_speech_switch(engine, whisper_model, parent, found)
+            if not go:
+                return "cancelled"
         with self._switch_lock:
             if self._switch is not None:
                 return "A speech model switch is already running"
             self._switch = {"engine": engine, "model": whisper_model, "label": sttmodels.label(engine, whisper_model),
                             "old": sttmodels.label(cur_engine, cur_model), "old_engine": cur_engine,
+                            "remove_untracked": list(found) if remove_untracked else [],
                             "phase": "download", "done": 0, "total": 0, "cancel": threading.Event()}
         self._spawn(self._run_switch, "stt-switch")
         return ""
@@ -1864,10 +1943,12 @@ class LocalFlowApp:
 
     def _run_switch(self) -> None:
         """Download (if needed), load while the old model keeps serving, save the choice, then remove the old
-        engine's files (only those LocalFlow downloaded). Any failure or a cancel keeps the old model and config."""
+        engine's files (those LocalFlow downloaded, plus the untracked Whisper models the user ticked). Any failure
+        or a cancel keeps the old model, its files and the config."""
         st = self._switch
         engine, model, new, old = st["engine"], st["model"], st["label"], st["old"]
         old_engine = st["old_engine"]
+        old_short = sttmodels.short_label(old_engine)
         cancel = st["cancel"]
         ok, msg = False, ""
         try:
@@ -1888,6 +1969,8 @@ class LocalFlowApp:
             self.cfg.update({"stt": {"engine": engine, **({"model": model} if engine == "whisper" else {})}})
             if old_engine != engine:
                 removed = sttmodels.remove_downloaded(old_engine)
+                if st.get("remove_untracked"):
+                    removed += sttmodels.remove_untracked_whisper(st["remove_untracked"])
                 log.info("speech model switch: %s -> %s, removed %d folder(s)", old, new, len(removed))
             self._fail_status = ""
             ok, msg = True, f"Speech model: {self._loaded_name()}"
@@ -1897,16 +1980,16 @@ class LocalFlowApp:
             else:
                 self._end_loading("info", msg)
         except modeldl.DownloadCancelled:
-            msg = f"Speech model switch cancelled - keeping {old}"
+            msg = f"Speech model switch cancelled - still on {old}"
             log.info("speech model switch to %s cancelled", new)
             self._set_status(*self._ready_status())
-            self._end_loading("info", msg)
+            self._end_loading("info", f"Speech model switch cancelled - still on {old_short}")
         except Exception as e:
             log.exception("speech model switch to %s failed", new)
             why = str(e) if isinstance(e, modeldl.DownloadError) else f"{type(e).__name__}: {e}"
             msg = f"Switching to {new} failed - keeping {old} ({why[:80]})"
             self._set_status(*self._ready_status())
-            self._end_loading("error", f"Switching to {new} failed - keeping {old}", force=True)
+            self._end_loading("error", f"Speech model switch failed - still on {old_short}", force=True)
         finally:
             self._switch_result = (ok, msg)
             with self._switch_lock:

@@ -66,6 +66,8 @@ class Base(unittest.TestCase):
         orig = a._set_status
         a._set_status = lambda text, icon: (self.statuses.append(text), orig(text, icon))
         self.size = 670_000_000
+        self.hub = Path(tempfile.mkdtemp())                     # an empty Hugging Face cache, never the real one
+        self.enterContext(mock.patch.object(sttmodels, "hub_cache", return_value=self.hub))
         self.enterContext(mock.patch.object(sttmodels, "download_size", side_effect=lambda *a, **k: self.size))
         self.enterContext(mock.patch.object(sttmodels, "entries", return_value=[{"path": "x"}]))
         self.dl = self.enterContext(mock.patch.object(sttmodels, "download", side_effect=self.fake_download))
@@ -111,9 +113,10 @@ class SwitchFlow(Base):
         self.assertEqual(self.events, [("download", "parakeet", "large-v3-turbo")])        # no load, no removal
         self.assertEqual(a.cfg.get("stt.engine"), "whisper")
         self.assertEqual((a.stt.engine, a.stt.ready), ("whisper", True))
-        self.assertEqual(self.toasts, [("error", f"Switching to {PK} failed - keeping Whisper large-v3-turbo")])
-        ok, msg = a._switch_result
+        self.assertEqual(self.toasts, [("error", "Speech model switch failed - still on Whisper")])
+        ok, msg = a._switch_result                              # Settings: the full text with the reason
         self.assertFalse(ok)
+        self.assertTrue(msg.startswith(f"Switching to {PK} failed - keeping Whisper large-v3-turbo"))
         self.assertIn("HTTP 503", msg)
         self.assertTrue(a._status.startswith("Ready - large-v3-turbo on GPU"))
         self.assertIsNone(a._switch)
@@ -130,8 +133,8 @@ class SwitchFlow(Base):
         a.select_speech_engine("parakeet", ask=False)
         self.assertEqual(self.events, ["download"])
         self.assertEqual(a.cfg.get("stt.engine"), "whisper")
-        self.assertEqual(a.overlay.calls[-1], ("info", "Speech model switch cancelled - keeping Whisper large-v3-turbo"))
-        self.assertEqual(a._switch_result[0], False)
+        self.assertEqual(a.overlay.calls[-1], ("info", "Speech model switch cancelled - still on Whisper"))
+        self.assertEqual(a._switch_result, (False, "Speech model switch cancelled - still on Whisper large-v3-turbo"))
 
     def test_failed_load_keeps_the_old_model_and_its_files(self):
         a = self.app
@@ -140,7 +143,15 @@ class SwitchFlow(Base):
         self.assertEqual(self.events, [("download", "parakeet", "large-v3-turbo"), "load"])
         self.rm.assert_not_called()
         self.assertEqual(a.cfg.get("stt.engine"), "whisper")
-        self.assertEqual(self.toasts, [("error", f"Switching to {PK} failed - keeping Whisper large-v3-turbo")])
+        self.assertEqual(self.toasts, [("error", "Speech model switch failed - still on Whisper")])
+
+    def test_failed_switch_back_to_whisper_names_parakeet(self):
+        a = self.app
+        a.cfg.set("stt.engine", "parakeet", save=False)
+        a.stt = SwitchSTT(self.events, engine="parakeet")
+        a.stt.fail = RuntimeError("CUDA out of memory")
+        a.select_speech_engine("whisper", ask=False)
+        self.assertEqual(self.toasts, [("error", "Speech model switch failed - still on Parakeet")])
 
     def test_model_already_on_disk_is_not_downloaded(self):
         self.size = 0
@@ -159,22 +170,22 @@ class SwitchFlow(Base):
 
     def test_confirm_declined_starts_nothing(self):
         a = self.app
-        with mock.patch.object(a, "confirm_speech_switch", return_value=False) as ask:
+        with mock.patch.object(a, "confirm_speech_switch", return_value=(False, False)) as ask:
             self.assertEqual(a.select_speech_engine("parakeet"), "cancelled")
-        ask.assert_called_once_with("parakeet", "large-v3-turbo", None)
+        ask.assert_called_once_with("parakeet", "large-v3-turbo", None, [])
         self.assertEqual(self.events, [])
         self.assertIsNone(a._switch)
 
     def test_confirmed_switch_runs(self):
         a = self.app
-        with mock.patch.object(a, "confirm_speech_switch", return_value=True):
+        with mock.patch.object(a, "confirm_speech_switch", return_value=(True, True)):
             self.assertEqual(a.select_speech_engine("parakeet"), "")
         self.assertEqual(a.cfg.get("stt.engine"), "parakeet")
 
     def test_refused_in_game_mode_or_while_another_switch_runs(self):
         a = self.app
         a.game_active = True
-        self.assertIn("Game mode", a.select_speech_engine("parakeet", ask=False))
+        self.assertEqual(a.select_speech_engine("parakeet", ask=False), "Game mode is on - switch after the game")
         a.game_active = False
         a._switch = {"engine": "parakeet", "phase": "download", "label": PK, "done": 0, "total": 0,
                      "cancel": threading.Event()}
@@ -195,18 +206,52 @@ class SwitchFlow(Base):
 
     def test_confirm_text(self):
         a = self.app
+        sttmodels.entries.return_value = [{"path": "a", "name": "large-v3-turbo"}]
         head, rest = a.speech_switch_question("parakeet")
-        self.assertEqual(head, f"Switch the speech model to {PK}?")
-        self.assertIn("downloads Parakeet TDT 0.6B v3 (670 MB)", rest)
-        self.assertIn("removes Whisper large-v3-turbo from this PC", rest)
-        sttmodels.entries.return_value = [{"path": "a"}, {"path": "b"}]
-        self.assertIn("and the small CPU Whisper model", a.speech_switch_question("parakeet")[1])
-        sttmodels.entries.return_value = []
-        self.assertIn("stays on this PC: LocalFlow did not download it", a.speech_switch_question("parakeet")[1])
-        a.cfg.set("stt.language", "ja", save=False)
-        self.assertIn("does not understand Japanese", a.speech_switch_question("parakeet")[1])
+        self.assertEqual(head, f"Switch to {PK}?")
+        self.assertEqual(rest, "Downloads 670 MB. Once it works, Whisper large-v3-turbo (1.6 GB) is removed from this "
+                               "PC, so only one speech model stays.\n\n"
+                               "Dictation keeps using Whisper large-v3-turbo until then. If something fails or you "
+                               "cancel, nothing changes.\n\n"
+                               "Parakeet covers 25 European languages and detects the language itself. Dictionary "
+                               "words are matched by how they sound.")
+        self.assertEqual(a.speech_switch_checkbox("parakeet"), "")         # nothing untracked: no checkbox
+
+    def test_confirm_text_with_the_cpu_model(self):
+        sttmodels.entries.return_value = [{"path": "a", "name": "large-v3-turbo"}, {"path": "b", "name": "small.en"}]
+        rest = self.app.speech_switch_question("parakeet")[1]
+        self.assertTrue(rest.startswith("Downloads 670 MB. Once it works, Whisper large-v3-turbo and the small CPU "
+                                        "model (2.1 GB) are removed from this PC, so only one speech model stays."))
+
+    def test_confirm_text_already_on_disk_and_unsupported_language(self):
+        a = self.app
+        sttmodels.entries.return_value = [{"path": "a", "name": "large-v3-turbo"}]
         self.size = 0
-        self.assertIn("is already on this PC", a.speech_switch_question("parakeet")[1])
+        a.cfg.set("stt.language", "ja", save=False)
+        paras = a.speech_switch_question("parakeet")[1].split("\n\n")
+        self.assertEqual(paras[0], f"{PK} is already on this PC. Once it loads, Whisper large-v3-turbo (1.6 GB) is "
+                                   "removed from this PC, so only one speech model stays.")
+        self.assertEqual(paras[-1], "Parakeet does not understand Japanese.")
+        self.assertEqual(len(paras), 4)
+
+    def test_confirm_text_old_model_not_ours(self):
+        sttmodels.entries.return_value = []
+        rest = self.app.speech_switch_question("parakeet")[1]
+        self.assertTrue(rest.startswith(
+            "Downloads 670 MB. Whisper large-v3-turbo stays on this PC (1.6 GB in the Hugging Face cache): it was "
+            "downloaded before LocalFlow kept track, or by another app, so LocalFlow leaves it alone.\n\n"))
+
+    def test_confirm_text_to_whisper_has_two_paragraphs(self):
+        a = self.app
+        a.cfg.set("stt.engine", "parakeet", save=False)
+        sttmodels.entries.return_value = [{"path": "p", "name": parakeet.PARAKEET_MODEL}]
+        self.size = 1_620_000_000
+        head, rest = a.speech_switch_question("whisper", "large-v3-turbo")
+        self.assertEqual(head, "Switch to Whisper large-v3-turbo?")
+        self.assertEqual(rest, f"Downloads 1.6 GB. Once it works, {PK} (670 MB) is removed from this PC, so only one "
+                               "speech model stays.\n\n"
+                               f"Dictation keeps using {PK} until then. If something fails or you cancel, nothing "
+                               "changes.")
 
     def test_switch_progress_text(self):
         a = self.app
@@ -258,9 +303,8 @@ class AppWithEngines(Base):
         a.cleaner.start = lambda: None
         a.tts = SimpleNamespace(start=lambda: None)
         a._boot()
-        msg = "Speech model download failed - see log (it resumes on the next start)"
-        self.assertEqual(a._status, msg)
-        self.assertEqual(self.toasts, [("error", msg)])
+        self.assertEqual(a._status, "Speech model download failed - see log (it resumes on the next start)")  # tray
+        self.assertEqual(self.toasts, [("error", "Speech model download failed - see log")])                    # pill
 
     def test_loading_tray_text_names_the_model(self):
         a = self.app
@@ -270,7 +314,7 @@ class AppWithEngines(Base):
         a._show_loading("Loading speech model...", a._speech_tray("Loading speech model..."))
         a._on_stt_stage("Downloading speech model (first start only)... 10% (67 MB / 670 MB)")
         self.assertEqual(a._status, f"Downloading speech model {PK} (first start only)... 10% (67 MB / 670 MB)")
-        self.assertEqual(a.overlay.calls[-1], ("loading", "Downloading speech model (first start only)… 10% (67 MB / 670 MB)"))
+        self.assertEqual(a.overlay.calls[-1], ("loading", "Downloading speech model… 10%"))
 
     def test_quit_stops_a_running_download(self):
         a = self.app
@@ -304,30 +348,197 @@ class TrayMenu(Base):
     def test_choices_and_check_mark(self):
         acts = self.menu()
         texts = [x.text() for x in acts if not x.isSeparator()]
-        self.assertEqual(texts, [f"{PK} (default)", "Whisper large-v3-turbo", "Speech recognition settings..."])
+        self.assertEqual(texts, [f"{PK} (recommended)", "Whisper large-v3-turbo", "Speech recognition settings..."])
         self.assertFalse(acts[0].isChecked())
         self.assertTrue(acts[1].isChecked())
+        self.assertTrue(acts[0].isEnabled() and acts[1].isEnabled())
 
     def test_picking_asks_through_select(self):
         a = self.app
         a.select_speech_engine = mock.Mock(return_value="")
         self.menu()[0].trigger()
         a.select_speech_engine.assert_called_once_with("parakeet")
-        a.select_speech_engine = mock.Mock(return_value="Game mode is on - switch the speech model after the game")
+        a.select_speech_engine = mock.Mock(return_value="Game mode is on - switch after the game")
         self.menu()[0].trigger()
-        self.assertEqual(a.overlay.calls[-1], ("error", "Game mode is on - switch the speech model after the game"))
+        self.assertEqual(a.overlay.calls[-1], ("error", "Game mode is on - switch after the game"))
 
     def test_unsupported_language_and_running_switch(self):
         a = self.app
         a.cfg.set("stt.language", "ja", save=False)
         a._switch = {"engine": "parakeet", "phase": "download", "label": PK, "done": 0, "total": 670_000_000,
                      "cancel": threading.Event()}
-        texts = [x.text() for x in self.menu() if not x.isSeparator()]
+        acts = [x for x in self.menu() if not x.isSeparator()]
+        texts = [x.text() for x in acts]
         self.assertEqual(texts[0], f"{PK} (no Japanese)")
+        self.assertFalse(acts[0].isEnabled() or acts[1].isEnabled())       # no picking while a switch runs
         self.assertIn(f"Downloading {PK}: 0%", texts[2])
-        self.assertEqual(texts[3], "Cancel the switch")
-        [x for x in a.speech_menu.actions() if x.text() == "Cancel the switch"][0].trigger()
+        self.assertEqual(texts[3], "Cancel switch")
+        [x for x in a.speech_menu.actions() if x.text() == "Cancel switch"][0].trigger()
         self.assertTrue(a._switch["cancel"].is_set())
+
+
+class UntrackedWhisper(Base):
+    """An install updated from 1.6 or older: its Whisper model(s) are in the Hugging Face cache but not in LocalFlow's
+    manifest. A switch to Parakeet offers a checkbox (ticked) to remove them once Parakeet works. Temp dirs only."""
+
+    def setUp(self):
+        super().setUp()
+        sttmodels.entries.return_value = []                     # nothing in the manifest
+        self.turbo = self.repo("h2oai/faster-whisper-large-v3-turbo", 2_000_000)
+        # other things in the same cache that must never be touched
+        self.other_whisper = self.repo("Systran/faster-whisper-medium.en", 1000)    # not configured
+        self.other_repo = self.repo("someone/some-llm", 1000)
+        (self.hub / "version.txt").write_text("1", encoding="utf-8")
+
+    def repo(self, repo, size, sha="abc123") -> Path:
+        d = self.hub / ("models--" + repo.replace("/", "--"))
+        snap = d / "snapshots" / sha
+        snap.mkdir(parents=True)
+        with open(snap / "model.bin", "wb") as f:
+            f.truncate(size)
+        (snap / "config.json").write_text("{}", encoding="utf-8")
+        (d / "refs").mkdir()
+        (d / "refs" / "main").write_text(sha, encoding="utf-8")
+        return d
+
+    def add_cpu_model(self) -> Path:
+        return self.repo("Systran/faster-whisper-small.en", 1_000_000)
+
+    def untouched(self):
+        self.assertTrue((self.other_whisper / "snapshots" / "abc123" / "model.bin").is_file())
+        self.assertTrue((self.other_repo / "snapshots" / "abc123" / "model.bin").is_file())
+        self.assertTrue((self.hub / "version.txt").is_file())
+
+    def watch_load(self, *dirs):
+        """Every folder must still be there while the new model loads."""
+        stt = self.app.stt
+        orig = stt.load
+
+        def load(**kw):
+            for d in dirs:
+                self.assertTrue(d.is_dir(), f"{d} removed before the new model loaded")
+            return orig(**kw)
+        stt.load = load
+
+    def test_checkbox_only_with_an_untracked_cached_whisper_model(self):
+        a = self.app
+        self.assertEqual(a.speech_switch_checkbox("parakeet"), "Also remove Whisper large-v3-turbo (2 MB)")
+        # listed in the manifest (LocalFlow 1.7+ downloaded it): removed anyway, no checkbox
+        sttmodels.entries.return_value = [{"path": str(self.turbo), "name": "large-v3-turbo"}]
+        self.assertEqual(a.speech_switch_checkbox("parakeet"), "")
+        sttmodels.entries.return_value = []
+        # not in the cache (only a folder without model.bin): no checkbox
+        import shutil
+        shutil.rmtree(self.turbo / "snapshots")
+        self.assertEqual(a.speech_switch_checkbox("parakeet"), "")
+
+    def test_no_checkbox_when_switching_to_whisper(self):
+        a = self.app
+        a.cfg.set("stt.engine", "parakeet", save=False)
+        self.assertEqual(a.untracked_speech_models("whisper"), [])
+        self.assertEqual(a.speech_switch_checkbox("whisper"), "")
+
+    def test_cpu_model_is_included_when_present(self):
+        self.add_cpu_model()
+        self.assertEqual(self.app.speech_switch_checkbox("parakeet"),
+                         "Also remove Whisper large-v3-turbo and the small CPU model (3 MB)")
+
+    def test_size_is_the_real_folder_size(self):
+        found = self.app.untracked_speech_models("parakeet")
+        self.assertEqual([e["name"] for e in found], ["large-v3-turbo"])
+        self.assertEqual(found[0]["size"], 2_000_000 + 2 + len("abc123"))    # model.bin + config.json + refs/main
+
+    def test_dialog_text_fits_the_checkbox(self):
+        rest = self.app.speech_switch_question("parakeet")[1]
+        self.assertTrue(rest.startswith(
+            "Downloads 670 MB. Whisper large-v3-turbo was downloaded before LocalFlow kept track, or by another app. "
+            "Once Parakeet works, it is removed if the box below is ticked, so only one speech model stays.\n\n"))
+        self.assertNotIn("leaves it alone", rest)
+        self.add_cpu_model()
+        self.size = 0
+        rest = self.app.speech_switch_question("parakeet")[1]
+        self.assertTrue(rest.startswith(
+            f"{PK} is already on this PC. Whisper large-v3-turbo and the small CPU model were downloaded before "
+            "LocalFlow kept track, or by another app. Once Parakeet loads, they are removed if the box below is "
+            "ticked, so only one speech model stays.\n\n"))
+
+    def test_dialog_has_the_checkbox_ticked_and_passes_the_choice(self):
+        a = self.app
+        from localflow import theme
+        with mock.patch.object(theme, "confirm_check", return_value=(True, True)) as box, \
+                mock.patch.object(theme, "confirm") as plain:
+            self.assertEqual(a.select_speech_engine("parakeet"), "")
+        plain.assert_not_called()
+        args, kw = box.call_args
+        self.assertEqual(args[2], f"Switch to {PK}?")
+        self.assertEqual(args[5], "Also remove Whisper large-v3-turbo (2 MB)")
+        self.assertIs(kw["checked"], True)
+        self.assertFalse(self.turbo.exists())
+        self.untouched()
+
+    def test_dialog_without_untracked_models_is_the_plain_one(self):
+        import shutil
+        shutil.rmtree(self.turbo)
+        from localflow import theme
+        with mock.patch.object(theme, "confirm_check") as box, \
+                mock.patch.object(theme, "confirm", return_value=True) as plain:
+            self.assertEqual(self.app.select_speech_engine("parakeet"), "")
+        box.assert_not_called()
+        plain.assert_called_once()
+
+    def test_unticked_keeps_them(self):
+        from localflow import theme
+        cpu = self.add_cpu_model()
+        with mock.patch.object(theme, "confirm_check", return_value=(True, False)):
+            self.assertEqual(self.app.select_speech_engine("parakeet"), "")
+        self.assertEqual(self.app.cfg.get("stt.engine"), "parakeet")
+        self.assertTrue(self.turbo.is_dir() and cpu.is_dir())
+        self.untouched()
+
+    def test_ticked_removes_them_only_after_a_successful_load(self):
+        a = self.app
+        cpu = self.add_cpu_model()
+        self.watch_load(self.turbo, cpu)
+        self.assertEqual(a.select_speech_engine("parakeet", ask=False, remove_untracked=True), "")
+        self.assertEqual(self.events[:2], [("download", "parakeet", "large-v3-turbo"), "load"])
+        self.assertEqual(a.cfg.get("stt.engine"), "parakeet")
+        self.assertFalse(self.turbo.exists())
+        self.assertFalse(cpu.exists())
+        self.untouched()
+        self.assertEqual(sorted(p.name for p in self.hub.iterdir()),
+                         ["models--Systran--faster-whisper-medium.en", "models--someone--some-llm", "version.txt"])
+
+    def test_failed_load_keeps_them(self):
+        a = self.app
+        cpu = self.add_cpu_model()
+        a.stt.fail = RuntimeError("CUDA out of memory")
+        a.select_speech_engine("parakeet", ask=False, remove_untracked=True)
+        self.assertEqual(a.cfg.get("stt.engine"), "whisper")
+        self.assertTrue(self.turbo.is_dir() and cpu.is_dir())
+        self.untouched()
+
+    def test_failed_download_keeps_them(self):
+        self.download_error = modeldl.DownloadError("HTTP 503 Service Unavailable")
+        self.app.select_speech_engine("parakeet", ask=False, remove_untracked=True)
+        self.assertTrue(self.turbo.is_dir())
+        self.untouched()
+
+    def test_cancelled_switch_keeps_them(self):
+        a = self.app
+
+        def cancel_midway(engine, model, progress=None, cancel=None):
+            a.cancel_speech_switch()
+            raise modeldl.DownloadCancelled("cancelled")
+        self.dl.side_effect = cancel_midway
+        a.select_speech_engine("parakeet", ask=False, remove_untracked=True)
+        self.assertEqual(a.cfg.get("stt.engine"), "whisper")
+        self.assertTrue(self.turbo.is_dir())
+        self.untouched()
+
+    def test_default_without_the_box_keeps_them(self):
+        self.app.select_speech_engine("parakeet", ask=False)
+        self.assertEqual(self.app.cfg.get("stt.engine"), "parakeet")
+        self.assertTrue(self.turbo.is_dir())
 
 
 class FakeApp:
@@ -336,6 +547,7 @@ class FakeApp:
         self.state = None
         self.picks = []
         self.answer = ""
+        self.cancels = 0
         self._switch_result = (True, "")
 
     def speech_switch_state(self):
@@ -347,8 +559,11 @@ class FakeApp:
     def select_speech_engine(self, engine, whisper_model="", parent=None, ask=True):
         self.picks.append((engine, whisper_model, parent))
         if not self.answer:
-            self.state = {"engine": engine, "phase": "download"}
+            self.state = {"engine": engine, "phase": "download", "old": "Whisper large-v3-turbo"}
         return self.answer
+
+    def cancel_speech_switch(self):
+        self.cancels += 1
 
 
 class SettingsChoice(unittest.TestCase):
@@ -377,16 +592,45 @@ class SettingsChoice(unittest.TestCase):
         self.assertIn("Parakeet ignores the Language and Whisper model settings", w.speech_note.text())
         self.assertFalse(w.speech_note.isHidden())
 
+    def test_confirm_dialog_checkbox(self):
+        from PySide6.QtWidgets import QDialog
+        from localflow.theme import ConfirmDialog, confirm_check
+        self.assertIsNone(ConfirmDialog(None, "Speech model", "Switch?", "Switch").check_box)
+        d = ConfirmDialog(None, "Speech model", "Switch?", "Switch", "info", danger=False,
+                          check="Also remove Whisper large-v3-turbo (1.6 GB)")
+        self.addCleanup(d.deleteLater)
+        self.assertEqual(d.check_box.text(), "Also remove Whisper large-v3-turbo (1.6 GB)")
+        self.assertTrue(d.check_box.isChecked())
+
+        def untick(dlg):
+            dlg.check_box.setChecked(False)
+            return QDialog.Accepted
+        with mock.patch.object(ConfirmDialog, "exec", return_value=QDialog.Accepted):
+            self.assertEqual(confirm_check(None, "t", "q", "Switch", "i", "Also remove X (1 GB)"), (True, True))
+        with mock.patch.object(ConfirmDialog, "exec", untick):
+            self.assertEqual(confirm_check(None, "t", "q", "Switch", "i", "Also remove X (1 GB)"), (True, False))
+        with mock.patch.object(ConfirmDialog, "exec", return_value=QDialog.Rejected):
+            self.assertFalse(confirm_check(None, "t", "q", "Switch", "i", "Also remove X (1 GB)")[0])
+
+    def test_speech_model_row_text(self):
+        from PySide6.QtWidgets import QLabel
+        cfg, w = self.make()
+        texts = [x.text() for x in w.findChildren(QLabel)]
+        self.assertIn("Parakeet covers 25 European languages and detects the language itself. Whisper covers about 100 "
+                      "and uses your dictionary words as hints. LocalFlow keeps only one on disk.", texts)
+
     def test_whisper_install_keeps_whisper_settings(self):
         cfg, w = self.make(stt__engine="whisper")
         self.assertEqual(w.engine_combo.currentData(), "whisper")
         self.assertTrue(w.model_combo.isEnabled())
         self.assertTrue(w.speech_note.isHidden())
+        self.assertTrue(w.speech_cancel_btn.isHidden())
 
     def test_unsupported_language_explains_why(self):
         cfg, w = self.make(stt__engine="whisper", stt__language="ja")
         self.assertEqual(w.engine_combo.itemText(0), f"{PK}  (no Japanese)")
-        self.assertIn("Parakeet is not offered for Japanese", w.speech_note.text())
+        self.assertEqual(w.speech_note.text(), "Parakeet doesn't cover Japanese (it knows 25 European languages), so "
+                                               "keep Whisper to dictate in Japanese.")
         cfg.set("stt.engine", "parakeet", save=False)
         w.refresh_speech_model()
         self.assertIn("Parakeet does not understand Japanese", w.speech_note.text())
@@ -408,9 +652,15 @@ class SettingsChoice(unittest.TestCase):
         w.engine_combo.setCurrentIndex(i)
         w._engine_picked(i)
         self.assertEqual(w.app.picks[0][0], "parakeet")
-        self.assertIn(f"Downloading {PK}: 10%", w.speech_note.text())
+        self.assertEqual(w.speech_note.text(), f"Downloading {PK}: 10% (67 MB / 670 MB)\n"
+                                               "Dictation keeps using Whisper large-v3-turbo until it's ready.")
         self.assertFalse(w.engine_combo.isEnabled())
         self.assertTrue(w._speech_timer.isActive())
+        self.assertFalse(w.speech_cancel_btn.isHidden())                   # Cancel only while a switch runs
+        self.assertEqual(w.speech_cancel_btn.text(), "Cancel")
+        self.assertEqual(w.speech_cancel_btn.property("role"), "ghost")
+        w.speech_cancel_btn.click()
+        self.assertEqual(w.app.cancels, 1)
         cfg.set("stt.engine", "parakeet", save=False)          # the switch finished
         w.app.state = None
         w.app._switch_result = (True, f"Speech model: {PK}")
@@ -419,6 +669,7 @@ class SettingsChoice(unittest.TestCase):
         self.assertEqual(w.engine_combo.currentData(), "parakeet")
         self.assertEqual(w.saved_label.text(), f"Speech model: {PK}")
         self.assertFalse(w._speech_timer.isActive())
+        self.assertTrue(w.speech_cancel_btn.isHidden())
 
     def test_save_never_changes_the_engine(self):
         cfg, w = self.make(stt__engine="whisper")

@@ -226,7 +226,7 @@ returns.
 
 LocalFlow turns speech into text with one of two models, and keeps only that one on disk:
 
-| | Parakeet TDT 0.6B v3 (default) | Whisper |
+| | Parakeet TDT 0.6B v3 (recommended) | Whisper |
 |---|---|---|
 | Download | about 670 MB (int8) | large-v3-turbo about 1.6 GB (other sizes in the list) |
 | Languages | 25 European languages, detected automatically: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian | about 100; pick one or auto-detect |
@@ -237,13 +237,23 @@ New installs start with Parakeet. An install updated from 1.6 or older keeps Whi
 switch. If your language (Settings > General > Language) is not one of Parakeet's 25, Parakeet is not offered as the
 default and Settings says why.
 
-**Switching**: Settings > General > Speech recognition > Speech model, or tray > Speech model. A dialog shows the
-download size and that the other model will be removed. LocalFlow downloads the new model (the pill, the tray tooltip
-and Settings show the progress; an interrupted download resumes), loads it while dictation keeps using the old one,
-and only then removes the old model's files. A failed or cancelled download or load changes nothing and says so on
-screen. Only files LocalFlow downloaded itself are removed (it keeps a list in `%APPDATA%\LocalFlow\speech-models.json`):
-a Whisper model that was already in the shared Hugging Face cache, for example from another app or an older LocalFlow
-version, stays. Moving to Parakeet also removes Whisper's `small.en` CPU fallback if LocalFlow downloaded it.
+**Switching**: Settings > General > Speech recognition > Speech model, or tray > Speech model. A dialog
+("Switch to Parakeet TDT 0.6B v3?") shows the download size and what gets removed, with the size it frees. LocalFlow
+downloads the new model (the pill shows "Downloading speech model… 42%", the tray tooltip and Settings the full
+progress; an interrupted download resumes), loads it while dictation keeps using the old one, and only then removes
+the old model's files. Settings has a Cancel button next to the progress while a switch runs, and the tray has
+"Cancel switch". A failed or cancelled download or load changes nothing and says so on screen ("Speech model switch
+failed - still on Whisper", "Speech model switch cancelled - still on Whisper"). Switching is not possible during game
+mode ("Game mode is on - switch after the game").
+
+**What gets removed**: files LocalFlow downloaded itself (it keeps a list in `%APPDATA%\LocalFlow\speech-models.json`),
+including Whisper's `small.en` CPU fallback. Installs updated from 1.6 or older downloaded their Whisper model before
+that list existed. For them, the dialog for switching to Parakeet has a checkbox, ticked by default: "Also remove
+Whisper large-v3-turbo (1.6 GB)", or "Also remove Whisper large-v3-turbo and the small CPU model (2.1 GB)" when the
+CPU model is there too (the configured model's name and the space the folders really take). Ticked, those folders
+(`models--h2oai--faster-whisper-large-v3-turbo`, `models--Systran--faster-whisper-small.en` in the Hugging Face cache)
+are removed once Parakeet loaded; unticked, they stay. Untick it if another app uses the same model. Nothing else in the
+Hugging Face cache is ever touched, and a failed or cancelled switch removes nothing.
 
 **What Parakeet ignores**: Whisper's Language and model settings, the dictionary hints (hotwords) and the prompt that
 carries the previous sentence into the next chunk. Dictionary replacements, the `[vocabulary]` hints for the cleanup
@@ -492,8 +502,8 @@ The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log).
   start"): ONNX Runtime needs the CUDA 12 / cuDNN 9 files from the `nvidia-*-cu12` packages in `.venv`. Run setup
   again (it repairs the packages, including a CPU-only `onnxruntime` left over from older versions). Parakeet keeps
   working on the CPU meanwhile.
-- **Speech model download failed**: the pill and the tray say so, and the log has the reason. The next start (or
-  picking the model again) resumes the download. A failed switch keeps the model you had.
+- **"Speech model download failed - see log"**: the log has the reason (the tray adds "it resumes on the next start").
+  The next start (or picking the model again) resumes the download. A failed switch keeps the model you had.
 - **Parakeet misses a name**: add it to Settings > Dictionary. Parakeet has no hotwords; the sounds-like step fixes
   close misspellings of dictionary words, and a replacement rule (heard -> wanted) fixes anything it keeps getting
   wrong. Or switch to Whisper.

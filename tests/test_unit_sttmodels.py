@@ -254,6 +254,53 @@ class WhisperDownload(unittest.TestCase):
         self.assertEqual(len(sttmodels.entries(manifest=self.man)), 1)
 
 
+class UntrackedWhisper(unittest.TestCase):
+    """Whisper models in the Hugging Face cache from before the manifest (LocalFlow 1.6 and older): found by name,
+    measured on disk, removed only as models--<org>--<name> folders of known Whisper repos inside the cache."""
+
+    def setUp(self):
+        self.hub = tmpdir()
+        self.man = tmpdir() / "speech-models.json"
+
+    def repo(self, repo, size=1000, with_model=True) -> Path:
+        d = sttmodels.repo_dir(repo, self.hub)
+        snap = d / "snapshots" / "abc"
+        snap.mkdir(parents=True)
+        if with_model:
+            (snap / "model.bin").write_bytes(b"x" * size)
+        return d
+
+    def test_found_by_name_and_measured(self):
+        turbo, small = self.repo(TURBO, 3000), self.repo(SMALL, 500)
+        self.repo("Systran/faster-whisper-medium.en")
+        found = sttmodels.untracked_whisper(["large-v3-turbo", "small.en", "turbo", "", None, "not-a-model"],
+                                            self.man, self.hub)
+        self.assertEqual([(e["name"], e["repo"], e["path"], e["size"]) for e in found],
+                         [("large-v3-turbo", TURBO, str(turbo), 3000), ("small.en", SMALL, str(small), 500)])
+
+    def test_listed_or_incomplete_models_are_not_untracked(self):
+        turbo = self.repo(TURBO)
+        self.repo(SMALL, with_model=False)
+        sttmodels.record("whisper", "large-v3-turbo", turbo, "hf", TURBO, self.man)
+        self.assertEqual(sttmodels.untracked_whisper(["large-v3-turbo", "small.en"], self.man, self.hub), [])
+
+    def test_remove_only_whisper_repo_folders_inside_the_cache(self):
+        turbo = self.repo(TURBO)
+        llm = self.repo("someone/some-llm")
+        outside = tmpdir() / ("models--" + SMALL.replace("/", "--"))
+        (outside / "snapshots").mkdir(parents=True)
+        found = sttmodels.untracked_whisper(["large-v3-turbo"], self.man, self.hub)
+        forged = [{"name": "x", "repo": "someone/some-llm", "path": str(llm)},             # not a Whisper repo
+                  {"name": "small.en", "repo": SMALL, "path": str(outside)},               # not in the cache
+                  {"name": "small.en", "repo": SMALL, "path": str(turbo)},                 # name doesn't match
+                  {"name": "small.en", "repo": SMALL, "path": str(self.hub)}]
+        self.assertEqual(sttmodels.remove_untracked_whisper(forged, self.hub), [])
+        self.assertTrue(llm.is_dir() and outside.is_dir() and turbo.is_dir())
+        self.assertEqual(sttmodels.remove_untracked_whisper(found, self.hub), [str(turbo)])
+        self.assertFalse(turbo.exists())
+        self.assertTrue(llm.is_dir() and self.hub.is_dir())
+
+
 class Sizes(unittest.TestCase):
     def test_labels_and_sizes(self):
         self.assertEqual(sttmodels.label("parakeet"), "Parakeet TDT 0.6B v3")

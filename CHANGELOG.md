@@ -11,12 +11,19 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
   language by itself. New installs download only Parakeet. Installs updated from 1.6 or older keep Whisper and their
   settings until you switch; if your language is not one of Parakeet's 25, Whisper stays the default and Settings
   says why. See "Speech models" in the README.
-- Settings > General > Speech recognition and the tray get a "Speech model" choice: Parakeet TDT 0.6B v3 or Whisper
-  (with Whisper's model list under it). A dialog shows the download size and that the other model will be removed.
-  The new model downloads (resumable, progress on the pill, the tray tooltip and in Settings) and loads while
-  dictation keeps using the old one; only then are the old model's files removed. LocalFlow keeps one speech model on
-  disk and only ever removes files it downloaded itself (listed in `%APPDATA%\LocalFlow\speech-models.json`); a
-  Whisper model that was already in the shared Hugging Face cache stays. A failed or cancelled switch changes nothing.
+- Settings > General > Speech recognition and the tray get a "Speech model" choice: Parakeet TDT 0.6B v3
+  (recommended) or Whisper (with Whisper's model list under it). A dialog ("Switch to Parakeet TDT 0.6B v3?") shows
+  the download size and what gets removed, with the space it frees. The new model downloads (resumable; "Downloading
+  speech model… 42%" on the pill, the full progress in the tray tooltip and in Settings) and loads while dictation
+  keeps using the old one; only then are the old model's files removed. Cancel from Settings (a Cancel button next to
+  the progress) or tray > "Cancel switch". A failed or cancelled switch changes nothing and says so ("Speech model
+  switch failed - still on Whisper"). LocalFlow keeps one speech model on disk and removes the files it downloaded
+  itself (listed in `%APPDATA%\LocalFlow\speech-models.json`).
+- Installs updated from 1.6 or older downloaded their Whisper model before that list existed. Switching them to
+  Parakeet shows a checkbox, ticked by default: "Also remove Whisper large-v3-turbo (1.6 GB)" (with "and the small CPU
+  model" when that is there too; the size is what the folders take on disk). Ticked, those Whisper folders in the
+  Hugging Face cache are removed once Parakeet loaded; unticked, they stay. Nothing else in the cache is touched, and
+  a failed or cancelled switch removes nothing.
 - Dictionary words on Parakeet: a "sounds-like" step after transcription turns one to three words that sound like a
   dictionary word into its spelling ("cooper netties" -> "Kubernetes", "jay cub" -> "Jacob"). It is careful: it never
   changes a single everyday English word on its own. Dictionary replacements, the hints for the cleanup model and the

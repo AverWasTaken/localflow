@@ -633,13 +633,14 @@ def _break_long_words(text: str, limit: int = 34) -> str:
 
 
 class ConfirmDialog(QDialog):
-    """Themed yes/no dialog: a title line, the question, an optional detail line, Cancel + the action button.
+    """Themed yes/no dialog: a title line, the question, an optional detail line, an optional checkbox (``check``,
+    ticked unless ``checked`` is False; read ``check_box.isChecked()`` after exec), Cancel + the action button.
 
     Cancel is the default button (Enter cancels), Esc rejects. ``exec()`` returns QDialog.Accepted only when the
     action button was pressed."""
 
     def __init__(self, parent=None, title: str = "", text: str = "", ok_text: str = "OK", info: str = "",
-                 danger: bool = True):
+                 danger: bool = True, check: str = "", checked: bool = True):
         super().__init__(parent)
         self.setObjectName("confirm")
         self.setWindowTitle(title or "LocalFlow")
@@ -664,6 +665,13 @@ class ConfirmDialog(QDialog):
         self.info_label = label(info, "dialogText", wrap=True)
         self.info_label.setVisible(bool(info))
         bl.addWidget(self.info_label)
+        self.check_box = None
+        if check:
+            self.check_box = QCheckBox(check)
+            self.check_box.setChecked(checked)
+            self.check_box.setCursor(Qt.PointingHandCursor)
+            bl.addSpacing(4)
+            bl.addWidget(self.check_box)
         outer.addWidget(body)
         bar = QWidget()
         bar.setObjectName("dialogButtons")
@@ -699,8 +707,17 @@ def confirm(parent, title: str, text: str, ok_text: str, info: str = "", danger:
     return ConfirmDialog(parent, title, text, ok_text, info, danger).exec() == QDialog.Accepted
 
 
+def confirm_check(parent, title: str, text: str, ok_text: str, info: str, check: str, checked: bool = True,
+                  danger: bool = True) -> tuple[bool, bool]:
+    """``confirm`` with a checkbox under the text: (action button pressed, box ticked)."""
+    d = ConfirmDialog(parent, title, text, ok_text, info, danger, check=check, checked=checked)
+    ok = d.exec() == QDialog.Accepted
+    return ok, bool(d.check_box is not None and d.check_box.isChecked())
+
+
 __all__ = ["ACCENT", "ACCENT_HOVER", "ACCENT_PRESSED", "ACCENT_SOFT", "ACCENT_TEXT", "BG", "BORDER", "BORDER_STRONG",
            "DANGER", "MUTED", "OTHERS", "REC", "SIDEBAR", "SUCCESS", "SURFACE", "SURFACE2", "SURFACE3", "TEXT", "TEXT2",
            "TEXT3", "WARN", "DARK_QSS", "apply_theme", "style_window", "enable_dark_titlebar", "Switch", "Card",
-           "page", "btn", "label", "hsep", "repolish", "ConfirmDialog", "KeyChip", "confirm", "set_btn_icon", "CONTROL_H",
+           "page", "btn", "label", "hsep", "repolish", "ConfirmDialog", "KeyChip", "confirm", "confirm_check",
+           "set_btn_icon", "CONTROL_H",
            "RADIUS_S", "RADIUS_M", "RADIUS_L"]

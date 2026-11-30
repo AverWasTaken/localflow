@@ -436,14 +436,22 @@ class SettingsWindow(QWidget):
             self.engine_combo.addItem(name, code)
         # applied on its own after a confirm dialog (download, then the other model is removed), never through Save
         self.engine_combo.activated.connect(self._engine_picked)
-        c.add_row("Speech model", f"{parakeet.PARAKEET_LABEL} is fast and accurate in 25 European languages and "
-                  "picks the language itself. Whisper knows about 100 languages and uses your dictionary words as "
-                  "hints. LocalFlow keeps one of them on disk: switching downloads the new one, and removes the old "
-                  "one once the new one works.", self.engine_combo)
+        c.add_row("Speech model", "Parakeet covers 25 European languages and detects the language itself. Whisper "
+                  "covers about 100 and uses your dictionary words as hints. LocalFlow keeps only one on disk.",
+                  self.engine_combo)
         self.speech_note = _label("", "rowDesc", wrap=True)
-        self.speech_note.setContentsMargins(0, 0, 0, 12)
-        self.speech_note.hide()
-        c.add_widget(self.speech_note)
+        # while a switch runs: a ghost Cancel next to the progress note (the tray has "Cancel switch" too)
+        self.speech_cancel_btn = _btn("Cancel", "ghost")
+        self.speech_cancel_btn.clicked.connect(self._cancel_switch)
+        self.speech_cancel_btn.hide()
+        self.speech_note_row = QWidget()
+        nl = QHBoxLayout(self.speech_note_row)
+        nl.setContentsMargins(0, 0, 0, 12)
+        nl.setSpacing(12)
+        nl.addWidget(self.speech_note, 1)
+        nl.addWidget(self.speech_cancel_btn, 0, Qt.AlignVCenter | Qt.AlignRight)
+        self.speech_note_row.hide()
+        c.add_widget(self.speech_note_row)
         self.lang_combo = _combo()
         for code, name in LANGUAGES:
             self.lang_combo.addItem(name, code)
@@ -1504,7 +1512,8 @@ class SettingsWindow(QWidget):
         fit the chosen language. Polled while a switch runs."""
         app = self.app
         state_fn = getattr(app, "speech_switch_state", None) if app is not None else None
-        busy = isinstance(state_fn() if callable(state_fn) else None, dict)
+        st = state_fn() if callable(state_fn) else None
+        busy = isinstance(st, dict)
         engine = self._configured_engine()
         lang = self.lang_combo.currentData() or "en"
         lang_name = dict(LANGUAGES).get(lang, str(lang))
@@ -1517,7 +1526,8 @@ class SettingsWindow(QWidget):
         self.model_combo.setEnabled(engine == "whisper" and not busy)
         note, err = "", False
         if busy:
-            note = f"{app.speech_switch_text()} Dictation keeps using the current model until it is ready."
+            old = st.get("old") or "the current model"
+            note = f"{app.speech_switch_text()}\nDictation keeps using {old} until it's ready."
             if not self._speech_timer.isActive():
                 self._speech_timer.start()
         else:
@@ -1536,8 +1546,8 @@ class SettingsWindow(QWidget):
                 note, err = (f"Parakeet does not understand {lang_name}: it covers 25 European languages. Switch the "
                              f"speech model to Whisper to dictate in {lang_name}."), True
             elif not ok_lang:
-                note = (f"Parakeet is not offered for {lang_name}: it covers 25 European languages, so Whisper stays "
-                        "your speech model.")
+                note = (f"Parakeet doesn't cover {lang_name} (it knows 25 European languages), so keep Whisper to "
+                        f"dictate in {lang_name}.")
             elif engine == "parakeet":
                 note = ("Parakeet ignores the Language and Whisper model settings below. Your dictionary words are "
                         "matched by how they sound.")
@@ -1546,6 +1556,15 @@ class SettingsWindow(QWidget):
         repolish(self.speech_note)
         self.speech_note.setText(note)
         self.speech_note.setVisible(bool(note))
+        self.speech_cancel_btn.setVisible(busy)
+        self.speech_cancel_btn.setEnabled(busy)
+        self.speech_note_row.setVisible(bool(note))
+
+    def _cancel_switch(self) -> None:
+        cancel = getattr(self.app, "cancel_speech_switch", None) if self.app is not None else None
+        if callable(cancel):
+            cancel()
+            self.speech_cancel_btn.setEnabled(False)        # the switch ends at its next step; the timer refreshes
 
     def _engine_picked(self, i: int) -> None:
         engine = self.engine_combo.itemData(i)
