@@ -79,6 +79,8 @@ class Base(unittest.TestCase):
         w = SettingsWindow(cfg, lambda: ["Mic A", "Mic B"], lambda: False, lambda v: None,
                            get_last_ctx=lambda: ("", ""), get_default_mic=lambda: "", get_devices=lambda: devs)
         w.reload()
+        from test_unit_history_load import wait_devices
+        wait_devices(w)                 # the device pickers fill from a background scan; let it land first
         self.addCleanup(w.deleteLater)
         return w
 

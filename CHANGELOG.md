@@ -2,6 +2,17 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- The LocalFlow window no longer freezes for a second or two when it opens. The history list on Home shows the newest
+  entries right away and adds the rest in small steps while you can already scroll and click. Opening the window again
+  is almost instant. Measured on a Windows PC with 200 history entries: the first open went from about 3.2 s to about
+  1.3 s before the window showed up, and opening it again went from about 0.55 s to about 0.15 s.
+- Opening the window no longer waits for the list of microphones and speakers. Settings fills the device pickers in
+  the background a moment later and keeps what you had selected.
+
 ## [1.7.6] - 2026-11-30
 
 ### Changed
