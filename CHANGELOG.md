@@ -2,6 +2,35 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.8] - 2026-11-30
+
+### Fixed
+
+- Leftover "um", "uh", "er" and "hmm" are removed when the cleanup model forgets one, for example a sentence that
+  starts with "Um, so ...". The comma next to the sound goes too, and the next word gets its capital back. This
+  happens in the Neutral, Casual and Code styles. Words like "umbrella", acronyms like "UMKM", and "uh-oh" are left
+  alone. "You know", "I mean" and "like" are also left alone because they can be real words.
+- Swear words and "please" are no longer dropped. When the cleanup model leaves out a word like "fucking", "damn" or
+  "please" that you said between two words it kept, LocalFlow puts the word back ("are we ready for fucking 10,000
+  users" no longer becomes "are we ready for 10,000 users").
+- Dictionary replacements keep a capital letter. With a rule like "kitty" -> "kiti", a sentence that starts with
+  "Kitty" now gets "Kiti" instead of "kiti". A replacement that has its own capitals (like "macOS") is still typed
+  as written.
+- When the cleanup model is not available, the basic cleanup no longer cuts "I mean" and "you know" out of phrases
+  that need them. "You get what I mean?" stays as it is instead of becoming "You get what?". "You know what",
+  "do you know how" and a "you know?" at the end of a question also stay.
+- Long dictations get paragraph breaks again when the speech model writes no punctuation. Sentences are now counted
+  in the cleaned text when the speech model gave none. A new paragraph also no longer starts in the middle of a
+  sentence: never after "...", a comma or a word like "the" or "and", and never before a piece that starts with a
+  lowercase letter.
+- Saying "slash" before a command name types the command: "a slash report feature" becomes "a /report feature". A
+  "/" that the cleanup model added after the command ("/report/") is removed. "Slash" said as a word stays as it is:
+  "the slash key", "the slash command", "and slash or", and "slash" at the end of a sentence.
+- Command mode no longer guesses exchange rates. A currency question like "15 USD to IDR" or "what is fifteen dollars
+  in IDR" now always goes to the answer card. With web search on, LocalFlow always searches the web for it. If the
+  search finds nothing, you get a message instead of a rate from the model's memory. With web search off, you get a
+  message that currency conversion needs web search, and no number is typed.
+
 ## [1.7.7] - 2026-11-30
 
 ### Fixed

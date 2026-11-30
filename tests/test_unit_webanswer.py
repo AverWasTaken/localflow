@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import requests  # noqa: E402
 
-from localflow import cleanup  # noqa: E402
+from localflow import cleanup, pycalc  # noqa: E402
 from localflow import config as config_mod  # noqa: E402
 from localflow import webanswer as wa  # noqa: E402
 from localflow.config import Config  # noqa: E402
@@ -338,6 +338,33 @@ class Flow(unittest.TestCase):
         c = self.make(["Paris is lovely in spring.", "Answer text."], search=fs)
         self.assertEqual(self.ask(c, "tell me about paris")[0], "Answer text.")
         self.assertEqual(fs.queries, [])
+
+    # ---- currency conversions: never a rate from memory
+    def test_currency_conversion_search_fails_no_memory_answer(self):
+        c = self.make(["From memory."], search=FakeSearch([], error="bing: Timeout"), forced=True)
+        out, info = self.ask(c, "what is 20 GBP in JPY")
+        self.assertEqual((out, info["reason"]), ("", pycalc.REASON_NO_RATE))
+        self.assertEqual(self.bodies, [])                       # no answer request at all
+
+    def test_currency_conversion_with_results_is_answered(self):
+        fs = FakeSearch([Result("GBP to JPY", "https://rates.example/", "1 GBP = 190 JPY")])
+        c = self.make(["20 GBP = 3,800 JPY (1 GBP = 190 JPY)"], search=fs, forced=True)
+        out, info = self.ask(c, "what is 20 GBP in JPY")
+        self.assertEqual(out, "20 GBP = 3,800 JPY (1 GBP = 190 JPY)")
+        self.assertTrue(self.web.searched)
+
+    def test_currency_conversion_without_web_search(self):
+        c = self.make(["A made-up rate."])
+        out, info = c.answer("what is 20 GBP in JPY", "", "notepad.exe", now=NOW)
+        self.assertEqual((out, info["reason"]), ("", pycalc.REASON_NEEDS_WEB))
+        out, info = c.command("20 GBP to JPY", "", "notepad.exe")
+        self.assertEqual((out, info["reason"]), ("", pycalc.REASON_NEEDS_CARD))     # web search is on here
+        c.cfg.set("command_mode.web_search", False, save=False)
+        out, info = c.command("20 GBP to JPY", "", "notepad.exe")
+        self.assertEqual((out, info["reason"]), ("", pycalc.REASON_NEEDS_WEB))
+        self.assertEqual(self.bodies, [])
+        # with selected text it is an edit of that text ("convert these prices"), not a lookup
+        self.assertEqual(c.command("show 20 GBP in JPY", "Price: 20 GBP", "notepad.exe")[0], "A made-up rate.")
 
     # ---- time budget
     def test_whole_question_inside_timeout(self):

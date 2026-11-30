@@ -1063,6 +1063,18 @@ class Cleaner:
             log.exception("keep_words failed - output left unchanged")
             return out, ""
 
+    @staticmethod
+    def _tidy_output(raw: str, out: str, sd: dict) -> str:
+        """Deterministic touch-ups of an accepted LLM output: hesitation sounds the model left in (the styles that
+        keep the speaker's wording; code spans untouched) and spoken "slash <command>" -> "/command". Never raises."""
+        try:
+            if sd.get("name") in keepwords.STYLES:
+                out = styles.outside_code(out, textproc.strip_hesitations)
+            return textproc.slash_commands(out, raw)
+        except Exception:
+            log.exception("output tidy failed - output left unchanged")
+            return out
+
     def clean(self, raw: str, style: str = "neutral", vocab: Optional[list[str]] = None, context: str = "",
               final: bool = True) -> tuple[str, dict]:
         """Returns (cleaned_text, info). Never raises.
@@ -1101,6 +1113,7 @@ class Cleaner:
                     if why:
                         info["reason"] = "guard: " + why
                     else:
+                        out = self._tidy_output(raw, out, sd)
                         info["llm"] = True
                         info["ms"] = int((time.perf_counter() - t0) * 1000)
                         return (textproc.apply_style(out, sd, abbr, vocab) if final else out), info
@@ -1311,13 +1324,20 @@ class Cleaner:
                 on_status: Optional[Callable[[str], None]] = None) -> tuple[str, dict]:
         """Command mode: perform the spoken ``instruction`` on ``selection`` (or write what it asks for when the
         selection is empty). Returns (text, info); text is "" on ANY failure (not ready, error, timeout, empty or
-        cut-off output) and info["reason"] says why. Never raises. No length guard (a command may change length)."""
+        cut-off output) and info["reason"] says why. Never raises. No length guard (a command may change length).
+        A currency conversion without a selection is never typed (pycalc.REASON_NEEDS_WEB / REASON_NEEDS_CARD): it
+        needs a live rate."""
         info = {"llm": False, "ms": 0, "reason": "", "finish": ""}
         t0 = time.perf_counter()
         s = self.server
         proc = s.proc
         reset = None
         try:
+            if not selection and pycalc.currency_question(instruction):
+                # never type a rate the model made up; only the answer card can search the web for one
+                info["reason"] = (pycalc.REASON_NEEDS_CARD if self.cfg.get("command_mode.web_search", False)
+                                  else pycalc.REASON_NEEDS_WEB)
+                return "", info
             if not self._await_server(info):
                 return "", info
             proc = s.proc
@@ -1375,13 +1395,18 @@ class Cleaner:
         ``web`` (webanswer.WebQuestion, command_mode.web_search on): after the calculator found nothing (a forced
         search skips it), it may supply an answer request carrying web <sources>; when it doesn't (no search needed,
         or any search failure) the normal answer from memory is sent, within what is left of the time budget.
-        ``on_status`` gets the calculator's pill texts (see _calc); info["calc"] says whether it ran."""
+        ``on_status`` gets the calculator's pill texts (see _calc); info["calc"] says whether it ran. A currency
+        conversion (pycalc.currency_question) is never answered from memory: without ``web``, or when the search
+        found nothing, the text is "" with info["reason"] REASON_NEEDS_WEB / REASON_NO_RATE."""
         info = {"llm": False, "ms": 0, "reason": "", "finish": ""}
         t0 = time.perf_counter()
         s = self.server
         proc = s.proc
         reset = None
         try:
+            if web is None and not selection and pycalc.currency_question(question):
+                info["reason"] = pycalc.REASON_NEEDS_WEB    # no web search: never show a rate the model made up
+                return "", info
             if not self._await_server(info):
                 return "", info
             proc = s.proc
@@ -1396,6 +1421,9 @@ class Cleaner:
             body = None
             if web is not None:
                 body, timeout = web.request(question, info, now)    # never raises; None = answer from memory
+                if body is None and not selection and pycalc.currency_question(question):
+                    info["reason"] = pycalc.REASON_NO_RATE          # not a rate from memory either
+                    return "", info
                 if body is None and info.get("calc") == "declined" and reset is None:
                     # no search after a decline: "Writing code…" may still be up (the web only resets what it showed)
                     reset = _DelayedStatus(on_status, STATUS_WORKING, pycalc.MIN_STATUS_S)

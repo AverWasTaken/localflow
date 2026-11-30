@@ -104,6 +104,24 @@ class PreGate(unittest.TestCase):
         self.assertTrue(pycalc.looks_like_calc("40 hours at an hourly rate of 25 dollars"))
         self.assertFalse(pycalc.looks_like_calc("what's the exchange rate for 100 dollars"))
 
+    def test_currency_questions(self):
+        yes = ["20 GBP to JPY", "Ugh. 20 GBP to JPY.", "what is twelve dollars in yen", "$40 to rupiah please",
+               "What's €15 in USD?", "how many baht is 30 euros", "convert 250 euros", "how much is 3.5k sgd in myr",
+               "what's two hundred and fifty pounds in dollars", "what is 9 Canadian dollars to EUR",
+               "the CAD to EUR exchange rate", "eur/usd", "what's the yen exchange rate today",
+               "what is 9 Australian dollars in USD", "could you convert 20 GBP to JPY"]
+        no = ["convert 12 miles to km", "8 pounds in kilograms", "port 15 PHP scripts to Python",
+              "I spent 30 dollars on dinner", "split 90 dollars three ways", "what's 15% of 60", "what time is it",
+              "send 25 dollars to Maria", "how many cm in 4 feet", "it came to 18 dollars in total",
+              "what does exchange rate mean", "translate this to Spanish", "a 10 dollar bill for the cab",
+              "convert a pound of flour to grams", "how many cents is 4 dollars", "4 dollars in cents",
+              # edits of selected text, a weight, the same currency on both sides
+              "change USD to EUR", "rename GBP to JPY in the table", "change 20 GBP to JPY",
+              "change the price from five dollars to ten dollars", "write $20 as twenty dollars",
+              "change all dollars to euros", "convert 150 pounds", "12 dollars to USD"]
+        self.assertEqual([q for q in yes if not pycalc.currency_question(q)], [])
+        self.assertEqual([q for q in no if pycalc.currency_question(q)], [])
+
     def test_copied_example_detection(self):
         tip = pycalc.extract_code(cleanup.CALC_SHOTS[1][1])
         self.assertTrue(cleanup._copied_shot("double check the 15% figure", tip.replace('"', "'") + "\n# copy\n"))

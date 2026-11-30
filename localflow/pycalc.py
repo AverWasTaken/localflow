@@ -79,6 +79,11 @@ TYPED_NOT_CALCULATED = "Typed · Not calculated"    # pill after a typed command
 NOTE_EXACT = "[local calc]"
 NOTE_NOT_CALCULATED = "[no calc]"
 REASON_FAILED = "calculation failed"     # both scripts failed: nothing is shown (never a guessed number)
+# a currency conversion with web search off: exchange rates change daily, so nothing is shown (never a guessed rate)
+REASON_NEEDS_WEB = "currency conversion needs web search"
+REASON_NO_RATE = "web search found no exchange rate"     # searched for a conversion, but no usable results
+# a currency conversion typed as a command while questions don't go to the card (the only path that searches)
+REASON_NEEDS_CARD = "currency conversion needs Answer questions in the overlay"
 
 
 def is_no_calc(reply: str) -> bool:
@@ -982,6 +987,90 @@ def calc_question(text: str) -> bool:
     number the model worked out in its head."""
     s = " ".join((text or "").replace("’", "'").split())
     return bool(_ASKS_RE.search(s)) and looks_like_calc(s) and not looks_like_calc(s, insert=True)
+
+
+# ----------------------------------------------------------------------------- currency conversions
+# "15 USD to IDR", "what is fifteen dollars in idr", "$15 to rupiah", "how many yen is 20 euros", "the USD to IDR
+# exchange rate": an answer needs today's exchange rate, which neither the model nor a script has. Codes that are
+# also common words or tech names (try, php, all, top, cup) are left out. An edit of selected text ("change USD to
+# EUR", "rename 20 GBP to JPY") is not a conversion question.
+_CUR_NAMES_NP = (r"dollars?|bucks|euros?|sterling|quid|yen|yuan|renminbi|rupiah|rupees?|ringgit|baht|won|pesos?|"
+                 r"francs?|krona|kronor|krone|kroner|rubles?|roubles?|lira|liras|dirhams?|riyals?|rials?|reais|reals?|"
+                 r"rand|dong|shekels?|zloty|zlotys|forint|lei|leu|dinars?|nairas?|bitcoins?|ethers?")
+_CUR_NAMES = r"pounds?(?:\s+sterling)?|" + _CUR_NAMES_NP       # "convert 150 pounds" alone is a weight
+_CUR_CODES = (r"usd|eur|gbp|jpy|cny|rmb|idr|aud|cad|nzd|chf|inr|sgd|myr|hkd|krw|thb|vnd|mxn|brl|zar|sek|nok|dkk|"
+              r"pln|rub|aed|sar|ils|huf|czk|ron|twd|ngn|egp|pkr|bdt|lkr|btc|eth")
+_CUR_ADJ = (r"us|u\.s\.|american|australian|aussie|canadian|new\s+zealand|nz|singapore|singaporean|hong\s+kong|hk|"
+            r"taiwan|taiwanese|mexican|indian|indonesian|japanese|chinese|korean|south\s+korean|south\s+african|"
+            r"brazilian|swiss|swedish|norwegian|danish|turkish|russian|philippine|thai|malaysian|vietnamese|british|"
+            r"uk|saudi|emirati|uae|egyptian|nigerian|pakistani|israeli|polish|czech|hungarian|argentine|argentinian|"
+            r"chilean|colombian|peruvian|jamaican")
+_CUR_SYM = r"(?:[$€£¥₹₩₱₫]|rp\.?|a\$|c\$|us\$|nz\$|s\$|hk\$)"
+
+
+def _cur(names: str) -> str:
+    return r"(?:(?:(?:" + _CUR_ADJ + r")\s+)?(?:" + names + r")|" + _CUR_CODES + r")"
+
+
+_AMOUNT = (r"(?:" + _NUM_STRICT + r"(?:[\s-]+(?:and\s+)?(?:" + _NUMBER_WORDS + r"|\d[\d,]*))*\s*(?:k|m|bn)?|"
+           r"(?:a|an)(?=\s))")
+
+
+def _money(cur: str) -> str:
+    return (r"(?:" + _CUR_SYM + r"\s?" + _AMOUNT + r"(?:\s+" + cur + r")?|(?<![\w.$])" + _AMOUNT + r"\s*(?:"
+            + cur + r"|" + _CUR_SYM + r"))(?![\w])")
+
+
+_CUR = _cur(_CUR_NAMES)
+_CONV_RE = re.compile(r"(?P<src>" + _money(_CUR) + r")\s+(?:to|in|into|in\s+to|as|=|vs\.?|versus)\s+(?:the\s+)?"
+                      r"(?P<dst>" + _CUR + r"|" + _CUR_SYM + r")(?![\w])", re.IGNORECASE)
+_HOW_MANY_RE = re.compile(r"\bhow\s+(?:much|many)\s+(?P<dst>" + _CUR + r"|" + _CUR_SYM + r")\s+(?:is|are|for|in|"
+                          r"do\s+i\s+get\s+for|would)\s+(?P<src>" + _money(_CUR) + r")", re.IGNORECASE)
+_CODES_RE = re.compile(r"\b(?P<src>" + _CUR_CODES + r")\s*(?:/|to|vs\.?|versus)\s*(?P<dst>" + _CUR_CODES + r")\b",
+                       re.IGNORECASE)
+_CONVERT_RE = re.compile(r"\b(?:convert|exchange)\s+" + _money(_cur(_CUR_NAMES_NP)) + r"\s*(?:[.?!]|$)", re.IGNORECASE)
+_RATE_RE = re.compile(r"\b(?:exchange|conversion|forex|fx)\s+rates?\b", re.IGNORECASE)
+_CUR_WORD_RE = re.compile(r"(?:(?<![\w])(?:(" + _CUR_ADJ + r")\s+)?(?<![\w])(" + _CUR_NAMES + r"|" + _CUR_CODES
+                          + r")(?![\w])|(" + _CUR_SYM + r"))", re.IGNORECASE)
+# an instruction that edits text ("change USD to EUR in the table") unless it also asks for a conversion
+_EDIT_RE = re.compile(r"^\W*(?:(?:hey|ok|okay|so|um|uh|please|now|also|and|then|just)\b[\s,]*)*"
+                      r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+                      r"(?:change|rename|replace|rewrite|turn|make|format|write|swap|update|set|edit|put|spell|fix|"
+                      r"correct|translate)\b", re.IGNORECASE)
+_ASKS_RATE_RE = re.compile(r"\b(?:convert\w*|rates?|how\s+(?:much|many)|what\s+is|what's|whats|worth)\b", re.IGNORECASE)
+_CUR_CANON = {"$": "dollar", "us$": "dollar", "usd": "dollar", "buck": "dollar", "€": "euro", "eur": "euro",
+              "£": "pound", "gbp": "pound", "sterling": "pound", "quid": "pound", "¥": "yen", "jpy": "yen",
+              "₹": "rupee", "inr": "rupee", "rp": "rupiah", "rp.": "rupiah", "idr": "rupiah", "a$": "aud",
+              "c$": "cad", "nz$": "nzd", "s$": "sgd", "hk$": "hkd"}
+
+
+def _canon_currency(text: str) -> str:
+    """The currency a money phrase names, roughly ("20 US dollars" -> "us dollar", "$5" -> "dollar")."""
+    found = ""
+    for m in _CUR_WORD_RE.finditer(text):
+        adj, name, sym = (m.group(1) or "").lower(), (m.group(2) or "").lower(), (m.group(3) or "").lower()
+        word = sym or re.sub(r"\s+sterling$", "", name)
+        word = word[:-1] if word.endswith("s") and len(word) > 3 and word not in ("reais",) else word
+        word = _CUR_CANON.get(word, word)
+        found = f"{adj} {word}".strip() if adj not in ("us", "u.s.", "american") else word
+    return found
+
+
+def currency_question(text: str) -> bool:
+    """A currency conversion or exchange-rate question ("15 USD to IDR", "what is fifteen dollars in idr", "how many
+    yen is 20 euros", "euro exchange rate"). Its answer needs a live rate: with web search on it is always searched,
+    with web search off it gets REASON_NEEDS_WEB instead of a number the model guessed."""
+    s = " ".join((text or "").replace("’", "'").split())
+    if not s or len(s) > 300:
+        return False
+    if _EDIT_RE.match(s) and not _ASKS_RATE_RE.search(s):
+        return False
+    for rx in (_CONV_RE, _HOW_MANY_RE, _CODES_RE):
+        for m in rx.finditer(s):
+            src, dst = _canon_currency(m.group("src")), _canon_currency(m.group("dst"))
+            if src and dst and src != dst:
+                return True
+    return bool(_CONVERT_RE.search(s) or (_RATE_RE.search(s) and _CUR_WORD_RE.search(s)))
 
 
 # numbers with 7+ decimals are float noise (0.30000000000000004, 10.866141732283467) unless precision was asked for
