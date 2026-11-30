@@ -468,6 +468,7 @@ class SettingsWindow(QWidget):
         self._speech_timer.setInterval(500)
         self._speech_timer.timeout.connect(self._refresh_speech)
         self._speech_busy = False       # a switch was running at the last refresh
+        self._switch_cancelled = False  # Cancel was pressed for the running switch
 
         # --- output
         c = Card("Output")
@@ -1556,15 +1557,18 @@ class SettingsWindow(QWidget):
         repolish(self.speech_note)
         self.speech_note.setText(note)
         self.speech_note.setVisible(bool(note))
+        if not busy:
+            self._switch_cancelled = False
         self.speech_cancel_btn.setVisible(busy)
-        self.speech_cancel_btn.setEnabled(busy)
+        self.speech_cancel_btn.setEnabled(busy and not self._switch_cancelled)
         self.speech_note_row.setVisible(bool(note))
 
     def _cancel_switch(self) -> None:
         cancel = getattr(self.app, "cancel_speech_switch", None) if self.app is not None else None
         if callable(cancel):
             cancel()
-            self.speech_cancel_btn.setEnabled(False)        # the switch ends at its next step; the timer refreshes
+            self._switch_cancelled = True                   # the switch ends at its next step; the timer refreshes
+            self.speech_cancel_btn.setEnabled(False)
 
     def _engine_picked(self, i: int) -> None:
         engine = self.engine_combo.itemData(i)

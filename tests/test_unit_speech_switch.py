@@ -661,6 +661,8 @@ class SettingsChoice(unittest.TestCase):
         self.assertEqual(w.speech_cancel_btn.property("role"), "ghost")
         w.speech_cancel_btn.click()
         self.assertEqual(w.app.cancels, 1)
+        w._refresh_speech()                                                 # still winding down: stays disabled
+        self.assertFalse(w.speech_cancel_btn.isEnabled())
         cfg.set("stt.engine", "parakeet", save=False)          # the switch finished
         w.app.state = None
         w.app._switch_result = (True, f"Speech model: {PK}")
