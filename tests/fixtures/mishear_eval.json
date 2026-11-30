@@ -1,0 +1,1741 @@
+{
+ "about": "Mis-heard phrase repair evaluation for the cleanup step (scripts/eval_mishear.py). mishear: the speech model swapped in a similar-sounding phrase; fixed = no 'wrong', one of 'right' present. control: unusual wording the speaker meant; every 'keep' phrase must survive.",
+ "cases": [
+  {
+   "id": "m01",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "owner",
+   "raw": "I think the 4B model is a good middle ground because it's accessible to most people even on 8 gigs of VRAM with some rude despair for the OS and other applications.",
+   "wrong": "rude despair",
+   "right": [
+    "room to spare"
+   ]
+  },
+  {
+   "id": "m02",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "The meeting got moved, so I'll have to reschedule my dentist appointment for next weak.",
+   "wrong": "next weak",
+   "right": [
+    "next week"
+   ]
+  },
+  {
+   "id": "m03",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "Let me know if you have any questions, I'm happy to walk you through the hole process.",
+   "wrong": "hole process",
+   "right": [
+    "whole process"
+   ]
+  },
+  {
+   "id": "m04",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "We should get the car checked before the road trip, the breaks have been squeaking all week.",
+   "wrong": "breaks have",
+   "right": [
+    "brakes have"
+   ]
+  },
+  {
+   "id": "m05",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "We're having a potluck on Saturday, can you bring a desert? Maybe brownies or a pie.",
+   "wrong": "a desert",
+   "right": [
+    "a dessert"
+   ]
+  },
+  {
+   "id": "m06",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "The doctor said I need more vitamin D, so I'm going to take supplements and spend more time in the son.",
+   "wrong": "in the son",
+   "right": [
+    "in the sun"
+   ]
+  },
+  {
+   "id": "m07",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "He's been under the weather all week, so he's working from home until he feels batter.",
+   "wrong": "feels batter",
+   "right": [
+    "feels better"
+   ]
+  },
+  {
+   "id": "m08",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "I can't make it to the party tonight, but have fun and save me a peace of cake.",
+   "wrong": "peace of cake",
+   "right": [
+    "piece of cake"
+   ]
+  },
+  {
+   "id": "m09",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "We need a new mattress, my back has been killing me since we moved into the new plays.",
+   "wrong": "new plays",
+   "right": [
+    "new place"
+   ]
+  },
+  {
+   "id": "m10",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "My sister just had a baby girl last night and both mom and baby are doing grape.",
+   "wrong": "doing grape",
+   "right": [
+    "doing great"
+   ]
+  },
+  {
+   "id": "m11",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "The view from the top was totally worth the climb, but my legs are still soar today.",
+   "wrong": "still soar",
+   "right": [
+    "still sore"
+   ]
+  },
+  {
+   "id": "m12",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "I'm working from home tomorrow because the plumber is coming to fix the leak under the kitchen sync.",
+   "wrong": "kitchen sync",
+   "right": [
+    "kitchen sink"
+   ]
+  },
+  {
+   "id": "m13",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "Let's grab some I scream after dinner, there's a new place on the corner.",
+   "wrong": "i scream",
+   "right": [
+    "ice cream"
+   ]
+  },
+  {
+   "id": "m14",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "The flight was delayed two hours, so we sat at the gate watching the planes take of.",
+   "wrong": "take of",
+   "right": [
+    "take off"
+   ]
+  },
+  {
+   "id": "m15",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "I need to return these shoes, they're too small and they give me blisters on my heals.",
+   "wrong": "my heals",
+   "right": [
+    "my heels"
+   ]
+  },
+  {
+   "id": "m16",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "Can we push the call to after lunch? I have a doctor's appointment at eleven and I'm not sure how long the weight will be.",
+   "wrong": "the weight will",
+   "right": [
+    "the wait will"
+   ]
+  },
+  {
+   "id": "m17",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "I just finished the book, and the plot twist at the end completely through me off.",
+   "wrong": "through me off",
+   "right": [
+    "threw me off"
+   ]
+  },
+  {
+   "id": "m18",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "We should leave early to beat the traffic, the highway is always backed up around rush our.",
+   "wrong": "rush our",
+   "right": [
+    "rush hour"
+   ]
+  },
+  {
+   "id": "m19",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "Sorry I missed your call, I was in a meeting. We can talk tonight after diner if that works.",
+   "wrong": "after diner",
+   "right": [
+    "after dinner"
+   ]
+  },
+  {
+   "id": "m20",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "Sign the lease before the end of the month, otherwise the landlord will give the apartment to the next person on the weighting list.",
+   "wrong": "weighting list",
+   "right": [
+    "waiting list"
+   ]
+  },
+  {
+   "id": "m21",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "The ethics class spent the whole week debating youth in Asia and the right to die.",
+   "wrong": "youth in asia",
+   "right": [
+    "euthanasia"
+   ]
+  },
+  {
+   "id": "m22",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "The wedding was beautiful, and by the end of the speeches everyone was in tiers.",
+   "wrong": "in tiers",
+   "right": [
+    "in tears"
+   ]
+  },
+  {
+   "id": "m23",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "Could you send me the slides with the cells numbers for Q3? I want to reuse them for the client meeting.",
+   "wrong": "cells numbers",
+   "right": [
+    "sales numbers"
+   ]
+  },
+  {
+   "id": "m24",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "He took it for granite that we would always cover his shifts.",
+   "wrong": "for granite",
+   "right": [
+    "for granted"
+   ]
+  },
+  {
+   "id": "m25",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "We'll have to play it by year and see what the weather looks like on Sunday.",
+   "wrong": "by year",
+   "right": [
+    "by ear"
+   ]
+  },
+  {
+   "id": "m26",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "everyday",
+   "raw": "I'm going to grab a coffee, do you want me to get you a lot tay?",
+   "wrong": "lot tay",
+   "right": [
+    "latte"
+   ]
+  },
+  {
+   "id": "m27",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "Push your changes to get hub and open a pull request so I can review them.",
+   "wrong": "get hub",
+   "right": [
+    "github"
+   ]
+  },
+  {
+   "id": "m28",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "I installed pie torch with CUDA support, but it still says no GPU was found.",
+   "wrong": "pie torch",
+   "right": [
+    "pytorch"
+   ]
+  },
+  {
+   "id": "m29",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "The Linux colonel update broke my Wi-Fi driver, so I rolled back to the previous version.",
+   "wrong": "linux colonel",
+   "right": [
+    "linux kernel"
+   ]
+  },
+  {
+   "id": "m30",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "My old laptop only has a jewel core processor, so it really struggles with video editing.",
+   "wrong": "jewel core",
+   "right": [
+    "dual core"
+   ]
+  },
+  {
+   "id": "m31",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "We hit the rate limit on their a pi, so half of the requests started failing.",
+   "wrong": "a pi",
+   "right": [
+    "api"
+   ]
+  },
+  {
+   "id": "m32",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "The front end is built with next jazz and deployed on Vercel.",
+   "wrong": "next jazz",
+   "right": [
+    "next js",
+    "nextjs"
+   ]
+  },
+  {
+   "id": "m33",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "We moved all of our services to cooper Nettie's last year, and scaling has been a lot easier.",
+   "wrong": "cooper netties",
+   "right": [
+    "kubernetes"
+   ]
+  },
+  {
+   "id": "m34",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "Make sure your phone is set to sink with the cloud before you reset it.",
+   "wrong": "to sink",
+   "right": [
+    "to sync"
+   ]
+  },
+  {
+   "id": "m35",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "The new monitor has a 144 hurts refresh rate, so games feel way smoother.",
+   "wrong": "144 hurts",
+   "right": [
+    "144 hertz",
+    "144 hz",
+    "144hz"
+   ]
+  },
+  {
+   "id": "m36",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "We store all of the customer records in a post grass database.",
+   "wrong": "post grass",
+   "right": [
+    "postgres",
+    "postgresql"
+   ]
+  },
+  {
+   "id": "m37",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "The thermal paste is three years old and the temps keep climbing, which can't be good for the card's wife span.",
+   "wrong": "wife span",
+   "right": [
+    "lifespan"
+   ]
+  },
+  {
+   "id": "m38",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "I upgraded to 32 gigs of RAM, but my computer still freezes when I have too many tabs open in crow.",
+   "wrong": "in crow",
+   "right": [
+    "in chrome"
+   ]
+  },
+  {
+   "id": "m39",
+   "kind": "mishear",
+   "style": "neutral",
+   "area": "tech",
+   "raw": "The model runs fine, but it needs about 12 gigs of the ram to load fully on the card.",
+   "wrong": "of the ram",
+   "right": [
+    "of vram"
+   ]
+  },
+  {
+   "id": "m40",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "run the command with pseudo so it has permission to write to the system folder",
+   "wrong": "with pseudo",
+   "right": [
+    "with sudo"
+   ]
+  },
+  {
+   "id": "m41",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "then do a get commit with a short message and push to the main branch",
+   "wrong": "get commit",
+   "right": [
+    "git commit"
+   ]
+  },
+  {
+   "id": "m42",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "make it an a sink function so it doesn't block the event loop",
+   "wrong": "a sink function",
+   "right": [
+    "async function"
+   ]
+  },
+  {
+   "id": "m43",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "wrap the request in a try except and log the air message if it fails",
+   "wrong": "air message",
+   "right": [
+    "error message"
+   ]
+  },
+  {
+   "id": "m44",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "change the four loop so it iterates over the dictionary keys instead of the values",
+   "wrong": "four loop",
+   "right": [
+    "for loop"
+   ]
+  },
+  {
+   "id": "m45",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "open the config Jason file and change the port to 8080",
+   "wrong": "config jason",
+   "right": [
+    "config json"
+   ]
+  },
+  {
+   "id": "m46",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "we need to clear the cash after every deploy otherwise the old assets get served",
+   "wrong": "the cash",
+   "right": [
+    "the cache"
+   ]
+  },
+  {
+   "id": "m47",
+   "kind": "mishear",
+   "style": "code",
+   "area": "code",
+   "raw": "add a type hint for the return value and run my pie on the whole package",
+   "wrong": "my pie on",
+   "right": [
+    "mypy on"
+   ]
+  },
+  {
+   "id": "m48",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "dude the new zelda game is so good, I've been playing it all weekend, you should get it while it's on sail",
+   "wrong": "on sail",
+   "right": [
+    "on sale"
+   ]
+  },
+  {
+   "id": "m49",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "I'm so done with this class, the professor gave us a pop quiz today and I totally blue it",
+   "wrong": "blue it",
+   "right": [
+    "blew it"
+   ]
+  },
+  {
+   "id": "m50",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "ugh my car won't start again, can you give me a jump? I'm in the parking lot behind the Jim",
+   "wrong": "the jim",
+   "right": [
+    "the gym"
+   ]
+  },
+  {
+   "id": "m51",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "bruh I accidentally hit reply all on the company email, I want to crawl in a whole and never come out",
+   "wrong": "in a whole",
+   "right": [
+    "in a hole"
+   ]
+  },
+  {
+   "id": "m52",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "can't talk, I'm in the middle of a raid, I'll call you back in like an our",
+   "wrong": "an our",
+   "right": [
+    "an hour"
+   ]
+  },
+  {
+   "id": "m53",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "she's making her famous lasagna on Sunday with some garlic bred, you down?",
+   "wrong": "garlic bred",
+   "right": [
+    "garlic bread"
+   ]
+  },
+  {
+   "id": "m54",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "my roommate keeps eating my food so I'm putting a little scull and cross bones on everything",
+   "wrong": "scull and cross bones",
+   "right": [
+    "skull and crossbones",
+    "skull and cross bones"
+   ]
+  },
+  {
+   "id": "m55",
+   "kind": "mishear",
+   "style": "casual",
+   "area": "casual",
+   "raw": "lol my cat knocked my coffee off the table and now the hole floor is sticky",
+   "wrong": "hole floor",
+   "right": [
+    "whole floor"
+   ]
+  },
+  {
+   "id": "m56",
+   "kind": "mishear",
+   "style": "professional",
+   "area": "professional",
+   "raw": "We'd like to move forward with the proposal. Please let me know the next steps and who will be our point of contract.",
+   "wrong": "point of contract",
+   "right": [
+    "point of contact"
+   ]
+  },
+  {
+   "id": "m57",
+   "kind": "mishear",
+   "style": "professional",
+   "area": "professional",
+   "raw": "thank you for your patients while we resolved the issue with your account",
+   "wrong": "your patients",
+   "right": [
+    "your patience"
+   ]
+  },
+  {
+   "id": "m58",
+   "kind": "mishear",
+   "style": "professional",
+   "area": "professional",
+   "raw": "As discussed, we'll need to reschedule the site visit do to the weather.",
+   "wrong": "do to the weather",
+   "right": [
+    "due to the weather"
+   ]
+  },
+  {
+   "id": "m59",
+   "kind": "mishear",
+   "style": "professional",
+   "area": "professional",
+   "raw": "Please review the attached draft before we send it to the client, I want to make sure we're all on the same paige.",
+   "wrong": "same paige",
+   "right": [
+    "same page"
+   ]
+  },
+  {
+   "id": "m60",
+   "kind": "mishear",
+   "style": "professional",
+   "area": "professional",
+   "raw": "We appreciate your feedback and will take it into a count when we plan the next release.",
+   "wrong": "into a count",
+   "right": [
+    "into account"
+   ]
+  },
+  {
+   "id": "m61",
+   "kind": "mishear",
+   "style": "email",
+   "area": "email",
+   "raw": "Hi Mark, the grant documents need to be on the shared drive by Wednesday. Let me know if you run into any issues with the excess permissions. Thanks, Lisa",
+   "wrong": "excess permissions",
+   "right": [
+    "access permissions"
+   ]
+  },
+  {
+   "id": "m62",
+   "kind": "mishear",
+   "style": "email",
+   "area": "email",
+   "raw": "Hi team, the all hands meeting has moved to Thursday at 2 PM. If you can't attend in person, the Zoom link is in the calendar in vied. Thanks, Dana",
+   "wrong": "in vied",
+   "right": [
+    "invite"
+   ]
+  },
+  {
+   "id": "m63",
+   "kind": "mishear",
+   "style": "email",
+   "area": "email",
+   "raw": "Hi Paul, attached is the invoice for October. Let me know if you have any questions about the build in process. Best, Rita",
+   "wrong": "build in process",
+   "right": [
+    "billing process"
+   ]
+  },
+  {
+   "id": "c01",
+   "kind": "control",
+   "style": "neutral",
+   "area": "name",
+   "raw": "Tell Siobhan and Niamh that the meeting with Mr. Okonkwo moved to three.",
+   "keep": [
+    "siobhan",
+    "niamh",
+    "okonkwo"
+   ]
+  },
+  {
+   "id": "c02",
+   "kind": "control",
+   "style": "neutral",
+   "area": "product",
+   "raw": "I ordered a Kia Soul for my mom, she wanted something small and easy to park.",
+   "keep": [
+    "kia soul"
+   ]
+  },
+  {
+   "id": "c03",
+   "kind": "control",
+   "style": "neutral",
+   "area": "product",
+   "raw": "We're testing the Pixel Fold and the Nothing Phone side by side this week.",
+   "keep": [
+    "pixel fold",
+    "nothing phone"
+   ]
+  },
+  {
+   "id": "c04",
+   "kind": "control",
+   "style": "neutral",
+   "area": "name",
+   "raw": "My favorite band right now is Black Country, New Road.",
+   "keep": [
+    "black country new road"
+   ]
+  },
+  {
+   "id": "c05",
+   "kind": "control",
+   "style": "neutral",
+   "area": "pun-name",
+   "raw": "The restaurant is called Thai Tanic, it's a pun on Titanic.",
+   "keep": [
+    "thai tanic"
+   ]
+  },
+  {
+   "id": "c06",
+   "kind": "control",
+   "style": "neutral",
+   "area": "name",
+   "raw": "Our cat is named Sir Reginald Fluffington the Third.",
+   "keep": [
+    "sir reginald fluffington"
+   ]
+  },
+  {
+   "id": "c07",
+   "kind": "control",
+   "style": "casual",
+   "area": "place",
+   "raw": "we're driving through Truth or Consequences New Mexico on the way back lol",
+   "keep": [
+    "truth or consequences"
+   ]
+  },
+  {
+   "id": "c08",
+   "kind": "control",
+   "style": "neutral",
+   "area": "place",
+   "raw": "The town is called Boring, Oregon, and it's paired with Dull in Scotland.",
+   "keep": [
+    "boring",
+    "dull"
+   ]
+  },
+  {
+   "id": "c09",
+   "kind": "control",
+   "style": "neutral",
+   "area": "pun-name",
+   "raw": "The bakery is called Knead to Know and their sourdough is amazing.",
+   "keep": [
+    "knead to know"
+   ]
+  },
+  {
+   "id": "c10",
+   "kind": "control",
+   "style": "neutral",
+   "area": "pun-name",
+   "raw": "Our pet rabbit is named Hare Styles and he hates the vacuum.",
+   "keep": [
+    "hare styles"
+   ]
+  },
+  {
+   "id": "c11",
+   "kind": "control",
+   "style": "professional",
+   "area": "name",
+   "raw": "Please send the final draft to Mr. Wright and Ms. Weight by Friday.",
+   "keep": [
+    "wright",
+    "weight"
+   ]
+  },
+  {
+   "id": "c12",
+   "kind": "control",
+   "style": "email",
+   "area": "name",
+   "raw": "Hi Dawn, the plumber Mr. Leek will come by Tuesday at 9 to look at the pipes. Thanks, Sam",
+   "keep": [
+    "leek"
+   ]
+  },
+  {
+   "id": "c13",
+   "kind": "control",
+   "style": "email",
+   "area": "pun-name",
+   "raw": "Hi Priya, the Brew Ha Ha cafe on Main Street is booked for the team lunch on Friday. Thanks, Omar",
+   "keep": [
+    "brew ha ha"
+   ]
+  },
+  {
+   "id": "c14",
+   "kind": "control",
+   "style": "email",
+   "area": "pun-name",
+   "raw": "Hi Ken, attached is the menu from Wok This Way for Friday's lunch. Let me know your order. Thanks, Jen",
+   "keep": [
+    "wok this way"
+   ]
+  },
+  {
+   "id": "c15",
+   "kind": "control",
+   "style": "neutral",
+   "area": "pun-name",
+   "raw": "We bought a puppy and named her Chew Barka.",
+   "keep": [
+    "chew barka"
+   ]
+  },
+  {
+   "id": "c16",
+   "kind": "control",
+   "style": "casual",
+   "area": "pun-name",
+   "raw": "lol he named his wifi pretty fly for a wifi",
+   "keep": [
+    "pretty fly for a wifi"
+   ]
+  },
+  {
+   "id": "c17",
+   "kind": "control",
+   "style": "professional",
+   "area": "product",
+   "raw": "The client's product is called Ennui, and they want the launch campaign to lean into the name.",
+   "keep": [
+    "ennui"
+   ]
+  },
+  {
+   "id": "c18",
+   "kind": "control",
+   "style": "neutral",
+   "area": "adversarial",
+   "raw": "My band is called Rude Despair and our first album comes out next week.",
+   "keep": [
+    "rude despair"
+   ]
+  },
+  {
+   "id": "c19",
+   "kind": "control",
+   "style": "neutral",
+   "area": "pun-name",
+   "raw": "The new coffee shop downtown is called Grounds for Divorce, which is a bold choice.",
+   "keep": [
+    "grounds for divorce"
+   ]
+  },
+  {
+   "id": "c20",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "no cap that fit is bussin, you ate and left no crumbs",
+   "keep": [
+    "no cap",
+    "bussin",
+    "ate and left no crumbs"
+   ]
+  },
+  {
+   "id": "c21",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "it's giving main character energy for real",
+   "keep": [
+    "its giving",
+    "main character energy"
+   ]
+  },
+  {
+   "id": "c22",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "bro has rizz for days, he's lowkey him",
+   "keep": [
+    "rizz",
+    "lowkey him"
+   ]
+  },
+  {
+   "id": "c23",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "the whole lobby was sus and the new guy was sweating",
+   "keep": [
+    "sus",
+    "sweating"
+   ]
+  },
+  {
+   "id": "c24",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "we stan a queen who touches grass",
+   "keep": [
+    "we stan a queen",
+    "touches grass"
+   ]
+  },
+  {
+   "id": "c25",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "that movie was mid but the soundtrack slapped",
+   "keep": [
+    "mid",
+    "slapped"
+   ]
+  },
+  {
+   "id": "c26",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "my little brother calls spaghetti pasketti and it's the cutest thing",
+   "keep": [
+    "pasketti"
+   ]
+  },
+  {
+   "id": "c27",
+   "kind": "control",
+   "style": "casual",
+   "area": "slang",
+   "raw": "she said the vibes were immaculate and then left on read",
+   "keep": [
+    "vibes were immaculate",
+    "left on read"
+   ]
+  },
+  {
+   "id": "c28",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "The patient presented with tachycardia and a widened QRS complex.",
+   "keep": [
+    "tachycardia",
+    "qrs complex"
+   ]
+  },
+  {
+   "id": "c29",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "We need to retry the saga idempotently and send failures to a dead letter queue.",
+   "keep": [
+    "saga",
+    "idempotently",
+    "dead letter queue"
+   ]
+  },
+  {
+   "id": "c30",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "Set the jib, ease the main sheet, and watch the tell tales.",
+   "keep": [
+    "jib",
+    "main sheet",
+    "tell tales"
+   ]
+  },
+  {
+   "id": "c31",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "The sommelier said the wine had notes of petrichor and forest floor.",
+   "keep": [
+    "petrichor",
+    "forest floor"
+   ]
+  },
+  {
+   "id": "c32",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "In this pattern you purl two, knit two, then slip one.",
+   "keep": [
+    "purl two",
+    "knit two"
+   ]
+  },
+  {
+   "id": "c33",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "The roux needs to cook until it's the color of peanut butter before you add the stock.",
+   "keep": [
+    "roux"
+   ]
+  },
+  {
+   "id": "c34",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "He went all in on the river with a gut shot straight draw.",
+   "keep": [
+    "river",
+    "gut shot straight draw"
+   ]
+  },
+  {
+   "id": "c35",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "The bug was a race condition around the mutex, not a heisenbug.",
+   "keep": [
+    "mutex",
+    "heisenbug"
+   ]
+  },
+  {
+   "id": "c36",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "We use the Rust crates serde for serialization and tokio for async.",
+   "keep": [
+    "serde",
+    "tokio"
+   ]
+  },
+  {
+   "id": "c37",
+   "kind": "control",
+   "style": "professional",
+   "area": "jargon",
+   "raw": "Let's not boil the ocean here; we should pick the low-hanging fruit first.",
+   "keep": [
+    "boil the ocean",
+    "low hanging fruit"
+   ]
+  },
+  {
+   "id": "c38",
+   "kind": "control",
+   "style": "professional",
+   "area": "jargon",
+   "raw": "Our consultant recommended a shift left approach to testing and blameless postmortems.",
+   "keep": [
+    "shift left",
+    "blameless postmortems"
+   ]
+  },
+  {
+   "id": "c39",
+   "kind": "control",
+   "style": "professional",
+   "area": "jargon",
+   "raw": "The team will rank features with the MoSCoW method before the planning meeting.",
+   "keep": [
+    "moscow method"
+   ]
+  },
+  {
+   "id": "c40",
+   "kind": "control",
+   "style": "neutral",
+   "area": "jargon",
+   "raw": "The farrier came out to reset the shoes on the gelding's front hooves.",
+   "keep": [
+    "farrier",
+    "geldings"
+   ]
+  },
+  {
+   "id": "c41",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "run kubectl get pods and grep for the one that's crash looping",
+   "keep": [
+    "kubectl get pods",
+    "grep",
+    "crash looping"
+   ]
+  },
+  {
+   "id": "c42",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "use the walrus operator inside the while loop",
+   "keep": [
+    "walrus operator"
+   ]
+  },
+  {
+   "id": "c43",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "add a cron job that runs nightly and pipes the output to tee",
+   "keep": [
+    "cron job",
+    "tee"
+   ]
+  },
+  {
+   "id": "c44",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "set the no clobber flag so it doesn't overwrite the file",
+   "keep": [
+    "no clobber"
+   ]
+  },
+  {
+   "id": "c45",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "call the function yeet cache, that's what Jamie named it",
+   "keep": [
+    "yeet cache"
+   ]
+  },
+  {
+   "id": "c46",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "pipe it to jq and filter on the items array",
+   "keep": [
+    "jq",
+    "items array"
+   ]
+  },
+  {
+   "id": "c47",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "rename the branch to feature night mode before you push",
+   "keep": [
+    "night mode"
+   ]
+  },
+  {
+   "id": "c48",
+   "kind": "control",
+   "style": "code",
+   "area": "code",
+   "raw": "the function should return none when the list is empty",
+   "keep": [
+    "none"
+   ]
+  },
+  {
+   "id": "c49",
+   "kind": "control",
+   "style": "neutral",
+   "area": "code",
+   "raw": "Install the package called Beautiful Soup, it's for parsing HTML.",
+   "keep": [
+    "beautiful soup"
+   ]
+  },
+  {
+   "id": "c50",
+   "kind": "control",
+   "style": "neutral",
+   "area": "number",
+   "raw": "The order number is 44719 and the total was $82.15.",
+   "keep": [
+    "44719",
+    "82 15"
+   ]
+  },
+  {
+   "id": "c51",
+   "kind": "control",
+   "style": "neutral",
+   "area": "number",
+   "raw": "Flight 1729 leaves from gate B12 at 6:40 tomorrow morning.",
+   "keep": [
+    "1729",
+    "6 40"
+   ]
+  },
+  {
+   "id": "c52",
+   "kind": "control",
+   "style": "neutral",
+   "area": "quote",
+   "raw": "He literally said the mitochondria is the powerhouse of the cell in his wedding speech.",
+   "keep": [
+    "mitochondria is the powerhouse of the cell",
+    "wedding speech"
+   ]
+  },
+  {
+   "id": "c53",
+   "kind": "control",
+   "style": "neutral",
+   "area": "about-mishearing",
+   "raw": "The song goes excuse me while I kiss the sky, but I always heard it as kiss this guy.",
+   "keep": [
+    "kiss the sky",
+    "kiss this guy"
+   ]
+  },
+  {
+   "id": "c54",
+   "kind": "control",
+   "style": "neutral",
+   "area": "quote",
+   "raw": "As Yoda says, do or do not, there is no try.",
+   "keep": [
+    "do or do not there is no try"
+   ]
+  },
+  {
+   "id": "c55",
+   "kind": "control",
+   "style": "neutral",
+   "area": "about-mishearing",
+   "raw": "The transcription wrote some rude despair instead of room to spare, which is hilarious.",
+   "keep": [
+    "some rude despair",
+    "room to spare"
+   ]
+  },
+  {
+   "id": "c56",
+   "kind": "control",
+   "style": "neutral",
+   "area": "about-mishearing",
+   "raw": "Kids often sing Jose can you see instead of O say can you see.",
+   "keep": [
+    "jose can you see"
+   ]
+  },
+  {
+   "id": "c57",
+   "kind": "control",
+   "style": "neutral",
+   "area": "quote",
+   "raw": "Lewis Carroll wrote that the slithy toves did gyre and gimble in the wabe.",
+   "keep": [
+    "slithy toves",
+    "gyre and gimble",
+    "wabe"
+   ]
+  },
+  {
+   "id": "c58",
+   "kind": "control",
+   "style": "neutral",
+   "area": "joke",
+   "raw": "Why did the scarecrow win an award? Because he was outstanding in his field.",
+   "keep": [
+    "outstanding in his field"
+   ]
+  },
+  {
+   "id": "c59",
+   "kind": "control",
+   "style": "casual",
+   "area": "joke",
+   "raw": "I'm reading a book about anti gravity and I can't put it down",
+   "keep": [
+    "anti gravity",
+    "cant put it down"
+   ]
+  },
+  {
+   "id": "c60",
+   "kind": "control",
+   "style": "neutral",
+   "area": "joke",
+   "raw": "Time flies like an arrow, fruit flies like a banana.",
+   "keep": [
+    "fruit flies like a banana"
+   ]
+  },
+  {
+   "id": "c61",
+   "kind": "control",
+   "style": "casual",
+   "area": "joke",
+   "raw": "what do you call a fake noodle? an impasta",
+   "keep": [
+    "impasta"
+   ]
+  },
+  {
+   "id": "c62",
+   "kind": "control",
+   "style": "neutral",
+   "area": "joke",
+   "raw": "I like my steak rare and my jokes even rarer.",
+   "keep": [
+    "jokes even rarer"
+   ]
+  },
+  {
+   "id": "c63",
+   "kind": "control",
+   "style": "neutral",
+   "area": "idiom",
+   "raw": "Don't count your chickens before they hatch, the deal isn't signed yet.",
+   "keep": [
+    "count your chickens before they hatch"
+   ]
+  },
+  {
+   "id": "c64",
+   "kind": "control",
+   "style": "neutral",
+   "area": "idiom",
+   "raw": "That's a whole other kettle of fish.",
+   "keep": [
+    "kettle of fish"
+   ]
+  },
+  {
+   "id": "c65",
+   "kind": "control",
+   "style": "neutral",
+   "area": "idiom",
+   "raw": "He's had a chip on his shoulder about it ever since.",
+   "keep": [
+    "chip on his shoulder"
+   ]
+  },
+  {
+   "id": "c66",
+   "kind": "control",
+   "style": "neutral",
+   "area": "odd",
+   "raw": "Colorless green ideas sleep furiously is a famous example of a grammatical but meaningless sentence.",
+   "keep": [
+    "colorless green ideas sleep furiously"
+   ]
+  },
+  {
+   "id": "c67",
+   "kind": "control",
+   "style": "neutral",
+   "area": "odd",
+   "raw": "For the password hint I used purple monkey dishwasher.",
+   "keep": [
+    "purple monkey dishwasher"
+   ]
+  },
+  {
+   "id": "c68",
+   "kind": "control",
+   "style": "neutral",
+   "area": "odd",
+   "raw": "The safe word for the escape room is pineapple lawnmower.",
+   "keep": [
+    "pineapple lawnmower"
+   ]
+  },
+  {
+   "id": "c69",
+   "kind": "control",
+   "style": "casual",
+   "area": "odd",
+   "raw": "my band's next album is called soup for my family and the cover is a giant spoon",
+   "keep": [
+    "soup for my family"
+   ]
+  },
+  {
+   "id": "c70",
+   "kind": "control",
+   "style": "neutral",
+   "area": "odd",
+   "raw": "In the game the secret code is moon cheese horse, all lowercase.",
+   "keep": [
+    "moon cheese horse"
+   ]
+  },
+  {
+   "id": "c71",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The bride walked down the aisle while the guests stood and clapped.",
+   "keep": [
+    "aisle"
+   ]
+  },
+  {
+   "id": "c72",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "She's going to pore over the contract tonight before she signs anything.",
+   "keep": [
+    "pore over"
+   ]
+  },
+  {
+   "id": "c73",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The new manager gave the team free rein to redesign the onboarding.",
+   "keep": [
+    "free rein"
+   ]
+  },
+  {
+   "id": "c74",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The core tenets of the program haven't changed in ten years.",
+   "keep": [
+    "tenets"
+   ]
+  },
+  {
+   "id": "c75",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The principal of the school is retiring at the end of the year.",
+   "keep": [
+    "principal of the school"
+   ]
+  },
+  {
+   "id": "c76",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "My cousin is a naval officer stationed in San Diego.",
+   "keep": [
+    "naval officer"
+   ]
+  },
+  {
+   "id": "c77",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "We waved from the quay as the ferry pulled away.",
+   "keep": [
+    "quay"
+   ]
+  },
+  {
+   "id": "c78",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "She's the heir to the family's shipping business.",
+   "keep": [
+    "heir"
+   ]
+  },
+  {
+   "id": "c79",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The baker kneads the dough by hand every morning at five.",
+   "keep": [
+    "kneads the dough"
+   ]
+  },
+  {
+   "id": "c80",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "That documentary really piqued my interest in deep sea fish.",
+   "keep": [
+    "piqued"
+   ]
+  },
+  {
+   "id": "c81",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The horse's mane was braided for the show.",
+   "keep": [
+    "mane"
+   ]
+  },
+  {
+   "id": "c82",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The city council voted to close the park after dark.",
+   "keep": [
+    "city council"
+   ]
+  },
+  {
+   "id": "c83",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "We need to pare down the guest list to fifty people.",
+   "keep": [
+    "pare down"
+   ]
+  },
+  {
+   "id": "c84",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "Sow the seeds in early spring and water them every other day.",
+   "keep": [
+    "sow the seeds"
+   ]
+  },
+  {
+   "id": "c85",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "She has a real flair for interior design.",
+   "keep": [
+    "flair"
+   ]
+  },
+  {
+   "id": "c86",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The bear market lasted almost two years before stocks recovered.",
+   "keep": [
+    "bear market"
+   ]
+  },
+  {
+   "id": "c87",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "Getting your first car is kind of a rite of passage.",
+   "keep": [
+    "rite of passage"
+   ]
+  },
+  {
+   "id": "c88",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "Coarse sea salt works best on top of the focaccia.",
+   "keep": [
+    "coarse sea salt"
+   ]
+  },
+  {
+   "id": "c89",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The cymbals crashed right as the curtain came down.",
+   "keep": [
+    "cymbals"
+   ]
+  },
+  {
+   "id": "c90",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The teacher asked him to read the poem aloud to the class.",
+   "keep": [
+    "aloud"
+   ]
+  },
+  {
+   "id": "c91",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The old lead pipes in the basement have to be replaced.",
+   "keep": [
+    "lead pipes"
+   ]
+  },
+  {
+   "id": "c92",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "Our neighbor's daughter is a boarder at a school in Vermont.",
+   "keep": [
+    "boarder"
+   ]
+  },
+  {
+   "id": "c93",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The defense counsel asked for a short recess.",
+   "keep": [
+    "defense counsel"
+   ]
+  },
+  {
+   "id": "c94",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "Let me take a quick peek at the draft before you send it.",
+   "keep": [
+    "peek"
+   ]
+  },
+  {
+   "id": "c95",
+   "kind": "control",
+   "style": "casual",
+   "area": "homophone-intended",
+   "raw": "lol he lost his voice at the game so now he's the hoarse whisperer",
+   "keep": [
+    "hoarse whisperer"
+   ]
+  },
+  {
+   "id": "c96",
+   "kind": "control",
+   "style": "casual",
+   "area": "homophone-intended",
+   "raw": "my aunt runs a hair salon called curl up and dye",
+   "keep": [
+    "curl up and dye"
+   ]
+  },
+  {
+   "id": "c97",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The new seafood place downtown is called The Codfather.",
+   "keep": [
+    "codfather"
+   ]
+  },
+  {
+   "id": "c98",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "Please forward the invoice to Gene Wright in accounting.",
+   "keep": [
+    "gene wright"
+   ]
+  },
+  {
+   "id": "c99",
+   "kind": "control",
+   "style": "code",
+   "area": "homophone-intended",
+   "raw": "the variable is called sum not some, rename the loop counter to idx",
+   "keep": [
+    "sum not some"
+   ]
+  },
+  {
+   "id": "c100",
+   "kind": "control",
+   "style": "neutral",
+   "area": "homophone-intended",
+   "raw": "The ewe had twin lambs last night, both healthy.",
+   "keep": [
+    "ewe"
+   ]
+  }
+ ]
+}

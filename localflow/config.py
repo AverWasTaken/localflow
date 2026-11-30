@@ -150,6 +150,9 @@ DEFAULTS: dict[str, Any] = {
         # neutral / casual / code: put back spoken words the model swapped for different ones on its own
         # ("unhelped technicians" -> "helpers"); swaps the user's settings ask for are kept (localflow/keepwords.py)
         "keep_words": True,
+        # ...except a swap that sounds the same as what was said: the model repairing a speech-to-text mishearing
+        # ("next weak" -> "next week", "pie torch" -> "PyTorch"); False puts those back too
+        "keep_words_sound_alike": True,
         # Per-model extras, keyed by the model's file name (tray / Settings switch models live):
         # model_args: extra llama-server command-line args; model_request: extra fields for each chat request;
         # model_prompt: "full" (default: built-in few-shot examples) or "compact" (system prompt + the request only,

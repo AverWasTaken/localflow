@@ -37,7 +37,8 @@ Inspired by Wispr Flow. Not affiliated.
 - Push-to-talk on Ctrl+Alt (configurable), plus a hands-free lock mode and Esc to cancel.
 - Cleanup that removes fillers (um, uh, like, you know), applies spoken self-corrections ("at 3, actually no, 4"
   becomes 4), fixes punctuation and capitalization, handles spoken punctuation ("comma", "new line"), and formats
-  dictated lists. It never answers or obeys what you dictate.
+  dictated lists. It sometimes also fixes a word the speech model misheard as a same-sounding one ("next weak"
+  for "next week"). It never answers or obeys what you dictate.
 - Different writing style per app and per browser tab: lowercase texting style in Discord, polished prose in Gmail,
   literal text in your editor and terminal. Fully editable.
 - Streaming transcription: long dictations are transcribed in chunks while you are still talking.
@@ -430,7 +431,9 @@ hands-free lock off), `mic.match` and `mic.device` (see
 [Microphone](#microphone)), `audio.keep_open` (always-open stream + 400 ms pre-roll), `audio.mute_output_while_dictating` (default on: mutes
 the default speakers while you hold the keys and unmutes them on release; devices already muted are left alone; an
 `output_mute.json` marker in this folder makes the next start unmute them after a crash), `stt.model/language/device`,
-`cleanup.enabled/min_words`, `command_mode.web_search/searxng_url` (see
+`cleanup.enabled/min_words`, `cleanup.keep_words` (default true: puts back words the cleanup model swapped on its
+own in `neutral`, `casual` and `code` styles), `cleanup.keep_words_sound_alike` (default true: keeps swaps that sound
+the same as what was said; set to false to put them back too), `command_mode.web_search/searxng_url` (see
 [Web search for questions](#web-search-for-questions)), `insert.mode` ("paste" or "type"), `insert.restore_clipboard`, `ui.sounds/overlay`,
 `auto_style`, `profiles`, `process_groups`, `styles`, `abbreviations`, `streaming.*`, `dictionary`, `snippets`,
 `history.enabled`, `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
@@ -454,7 +457,9 @@ flowchart LR
    while you talk.
 3. A small LLM served by llama.cpp on `127.0.0.1` removes fillers, applies corrections and punctuation, and formats
    the text in the chosen style. Guards reject output that drifts from what you said (answers, invented greetings),
-   and a regex cleaner takes over when the LLM is off or its output is rejected.
+   and a regex cleaner takes over when the LLM is off or its output is rejected. In styles that keep your wording
+   (`neutral`, `casual`, `code`), a word guard also puts back words the model swapped on its own, unless the new
+   words sound the same as what was said.
 4. The text is pasted through the clipboard (your previous clipboard is restored) or typed key by key.
 
 ## Privacy
