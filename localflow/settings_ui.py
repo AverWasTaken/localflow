@@ -119,6 +119,20 @@ def search_status_text(st: dict | None) -> str:
         return tpl
 
 
+def speech_status_text(stt) -> str:
+    """The Settings line under the speech model: what is loaded right now and how ("" = hide: nothing loaded)."""
+    if stt is None or not getattr(stt, "ready", False):
+        return ""
+    name, device, compute = (str(getattr(stt, k, "") or "?") for k in ("model_name", "device", "compute"))
+    if device == "cuda":
+        if compute == "int8_float16":
+            return f"In use: {name} on GPU, memory-saving mode (int8_float16)"
+        return f"In use: {name} on GPU ({compute})"
+    if device == "cpu":
+        return f"In use: {name} on CPU ({compute})"
+    return ""
+
+
 # wheel-safe controls live in theme.py (shared with transcripts_ui); older names kept
 _NoWheelCombo = NoWheelCombo
 _FocusWheelSpin = FocusWheelSpin
@@ -478,8 +492,15 @@ class SettingsWindow(QWidget):
         self.model_combo = _combo()
         for code, name in MODELS:
             self.model_combo.addItem(name, code)
-        c.add_row("Model", "Whisper model. *.en models understand English only. Changing it reloads the model.",
-                  self.model_combo)
+        stt_row = c.add_row("Model", "Whisper model. *.en models understand English only. Changing it reloads the "
+                            "model.", self.model_combo)
+        # what is loaded now (GPU / CPU, memory-saving mode); sits under the hint like the search status line
+        self.speech_status = _label("", role="faint")
+        self.speech_status.setObjectName("speechStatus")
+        self.speech_status.setWordWrap(True)
+        self.speech_status.setContentsMargins(0, 3, 0, 0)
+        self.speech_status.hide()
+        stt_row.layout().itemAt(0).layout().addWidget(self.speech_status)
         lay.addWidget(c)
 
         # --- output
@@ -1611,6 +1632,17 @@ class SettingsWindow(QWidget):
                 except Exception as e:
                     self._flash(f"Could not start the download: {e}", ok=False)
             return
+        if missing and self.app is not None and self.config.get("cleanup.enabled", True) and \
+                resolve_path(self.config.get("cleanup.model_path", "")).is_file():
+            # the app downloads it first and switches once it is verified; the current model stays selected meanwhile
+            try:
+                self.app.select_cleanup_model(Path(path).name)
+                self._flash(f"Downloading {model_display_name(path)} ({modeldl.gb(info.size)} GB) - still using "
+                            f"{model_display_name(self.config.get('cleanup.model_path', ''))} until ready", ok=True)
+            except Exception as e:
+                self._flash(f"Could not start the download: {e}", ok=False)
+            self.refresh_cleanup_model()
+            return
         try:
             self.config.set("cleanup.model_path", path)
         except Exception as e:
@@ -1665,6 +1697,12 @@ class SettingsWindow(QWidget):
         text = search_status_text(st)
         self.search_status.setText(text)
         self.search_status.setVisible(bool(text))
+        self._refresh_speech_status()
+
+    def _refresh_speech_status(self) -> None:
+        text = speech_status_text(getattr(self.app, "stt", None) if self.app is not None else None)
+        self.speech_status.setText(text)
+        self.speech_status.setVisible(bool(text))
 
     # ----- window behaviour -----
     def hideEvent(self, e):

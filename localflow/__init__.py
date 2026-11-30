@@ -1,3 +1,3 @@
 """LocalFlow - fully local push-to-talk dictation for Windows."""
-__version__ = "1.7.4"
+__version__ = "1.7.5"
 APP_NAME = "LocalFlow"

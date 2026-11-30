@@ -108,7 +108,8 @@ class Registry(unittest.TestCase):
         self.assertEqual(info.sha256, "d7581422f333d2aef23118966a14c6f9363f2e6c6316d39b79c8535efc070e16")
 
     def test_lookup_case_insensitive(self):
-        self.assertIs(modeldl.lookup("lfm3-1.7b-localflow-r1e3-q8_0.GGUF"), modeldl.REGISTRY[modeldl.DEFAULT_MODEL])
+        self.assertIs(modeldl.lookup("lfm3-1.7b-localflow-r1e3-q6_k.GGUF"), modeldl.REGISTRY[modeldl.DEFAULT_MODEL])
+        self.assertIs(modeldl.lookup("lfm3-1.7b-localflow-r1e3-q8_0.GGUF"), modeldl.REGISTRY[modeldl.PREVIOUS_DEFAULT])
         self.assertIsNone(modeldl.lookup("Qwen3.5-4B-Q8_0.gguf"))
 
     def test_default_config_uses_registry_model(self):
