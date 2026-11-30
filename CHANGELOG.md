@@ -2,6 +2,28 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Web search for command-mode questions, off by default: Settings > General > Command mode > "Search the web for
+  questions" (`command_mode.web_search`). When a question needs current facts, the local AI searches first and
+  answers only from the results; the pill says "Searching the web…" and "Reading results…" meanwhile, and the
+  history entry is marked `[answer, web: <provider>]` with the sites used. Your own SearXNG instance
+  ("SearXNG address (optional)", `command_mode.searxng_url`) is tried first, with its direct answers and infoboxes
+  ahead of the results; without one, or when it fails, DuckDuckGo, Bing and Wikipedia are used (keyless), and
+  weather questions go to wttr.in. Start a question with "search", "look up" or "google" to force a search, or "no
+  web" to skip it. Questions about selected text never search. Only the question is sent; result pages are only
+  read from public addresses. Any search failure answers from the AI's own knowledge as before, and the whole
+  question stays within `command_mode.timeout_s` (`search_timeout_s`, default 6 s; slow pages are skipped). New
+  `command_mode` keys: `web_search`, `searxng_url`, `search_pages`, `search_page_chars`, `search_timeout_s`; an
+  existing config.json gets them on the next start, with your other values kept.
+
+### Changed
+
+- README: the privacy text now says what can leave the PC (the update check, and the questions you ask when web
+  search is on) instead of saying nothing ever does.
+
 ## [1.5.0] - 2026-11-29
 
 ### Changed

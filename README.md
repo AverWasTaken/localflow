@@ -23,7 +23,9 @@ Inspired by Wispr Flow. Not affiliated.
 
 ## Why LocalFlow
 
-- **Private by design.** Your voice and your text never leave your computer. There is no server to send them to.
+- **Private by design.** Your voice and your text stay on your computer. There is no LocalFlow server to send
+  them to. The one opt-in exception: if you turn on [web search for questions](#web-search-for-questions) (off by
+  default), the questions you ask in command mode are sent to the search service.
 - **Fast.** Long dictations are transcribed and cleaned while you are still talking, so text lands a fraction of a
   second after you let go.
 - **Writes like you would in each app.** Lowercase texting style in Discord, polished prose in Gmail, literal text in
@@ -49,6 +51,9 @@ Inspired by Wispr Flow. Not affiliated.
   when you start a new recording, so tap the dictation keys to silence it). Settings > Command mode > "Speak answers".
   It keeps about 2.6 GB of GPU memory while LocalFlow runs (none in game mode or while paused) and needs the optional
   voice install (`scripts\install-tts.ps1`, about 10 GB: `.venv-tts` + `models\tts`).
+- Optional web search for questions (off by default): questions about current facts are looked up on your own
+  SearXNG or a keyless fallback (DuckDuckGo, Bing, Wikipedia) and answered from the results. See
+  [Web search for questions](#web-search-for-questions).
 - Paste last: Alt+Shift+Z (or tray > Paste last transcript) types your last dictation again.
 - Meetings and transcriptions: record a meeting (your mic plus the computer's audio) or transcribe an audio/video
   file, then get a local AI summary, bullet points and action items, or ask questions about it.
@@ -341,6 +346,34 @@ Tray: "Game mode (auto)" toggles `game_mode.enabled`; Settings > General > "Game
 turns teal while game mode is on. Config: `enabled`, `processes`, `poll_s` (3), `exit_grace_s` (10), `while_active`.
 Changing `stt.*` settings during a game is applied when the game closes.
 
+## Web search for questions
+
+Off by default. Turn it on in Settings > General > Command mode > **Search the web for questions** (or
+`"web_search": true` in the `command_mode` section of config.json). Then a command-mode question that needs current
+facts ("who won the game last night?", "what's the weather in Paris tomorrow?") is looked up first and the local AI
+answers from the results. The pill says "Searching the web…" and then "Reading results…" while it works, and the
+history entry is marked `[answer, web: <provider>]` with the sites the answer came from.
+
+- **What is sent.** The search query (the question as you said it, and a short search wording the local AI writes
+  from it) goes to the search service, and the top result pages (`search_pages`, default 2) are downloaded to read
+  them. Nothing else: no audio, no dictations, no selected text, no history, not the app you are in. Questions about
+  selected text ("what does this mean?") never search, and pages are only read from public addresses, never from
+  localhost or your local network.
+- **When it searches.** The local AI decides per question. Start with "search", "look up" or "google" to force a
+  search ("look up the population of Canada"), or with "no web" to answer from the AI's own knowledge. Time spans,
+  simple maths and calculations are still worked out locally without a search.
+- **Your own SearXNG.** Put your instance's address in **SearXNG address (optional)** (`command_mode.searxng_url`),
+  for example `http://127.0.0.1:8888` or a machine on your network. It is tried first, and its direct answers and
+  infoboxes are used before the result list. The JSON format must be enabled in its `settings.yml`
+  (`search: formats: [html, json]`).
+- **Keyless fallback.** Without SearXNG, or when it does not answer, LocalFlow tries DuckDuckGo, then Bing, then
+  Wikipedia, with no account or API key. Weather questions use wttr.in.
+- **When the search fails** (no connection, a timeout, nothing on topic), the question is answered from the AI's own
+  knowledge as before. The whole question stays within `command_mode.timeout_s`: the search gives up after
+  `search_timeout_s` (6 s) and slow pages are skipped (the answer then uses the search snippets).
+- Config keys in `command_mode`: `web_search` (false), `searxng_url` (""), `search_pages` (2), `search_page_chars`
+  (1500, text kept per page), `search_timeout_s` (6.0).
+
 ## Configuration and data
 
 Everything lives in `%APPDATA%\LocalFlow\`:
@@ -354,7 +387,8 @@ hands-free lock off), `mic.match` and `mic.device` (see
 [Microphone](#microphone)), `audio.keep_open` (always-open stream + 400 ms pre-roll), `audio.mute_output_while_dictating` (default on: mutes
 the default speakers while you hold the keys and unmutes them on release; devices already muted are left alone; an
 `output_mute.json` marker in this folder makes the next start unmute them after a crash), `stt.model/language/device`,
-`cleanup.enabled/min_words`, `insert.mode` ("paste" or "type"), `insert.restore_clipboard`, `ui.sounds/overlay`,
+`cleanup.enabled/min_words`, `command_mode.web_search/searxng_url` (see
+[Web search for questions](#web-search-for-questions)), `insert.mode` ("paste" or "type"), `insert.restore_clipboard`, `ui.sounds/overlay`,
 `auto_style`, `profiles`, `process_groups`, `styles`, `abbreviations`, `streaming.*`, `dictionary`, `snippets`,
 `history.enabled`, `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
 edit; your own values are kept.
@@ -382,11 +416,14 @@ flowchart LR
 
 ## Privacy
 
-Everything runs on your machine. Dictation audio is captured into memory, transcribed locally, and discarded; it is
-not written to disk. Meeting recordings and transcripts, which you start yourself, are saved locally in
+Speech recognition and the AI run on your machine. Dictation audio is captured into memory, transcribed locally, and
+discarded; it is not written to disk. Meeting recordings and transcripts, which you start yourself, are saved locally in
 `%APPDATA%\LocalFlow` (`recordings\` and `transcripts.db`). The cleanup LLM is a llama.cpp server bound to `127.0.0.1:8765`, started and stopped by LocalFlow. There is
-no telemetry and no account. The only network traffic is the one-time downloads (llama.cpp from GitHub, models from
-Hugging Face), which happen at install time or the first time you pick a new model.
+no telemetry and no account. Network traffic is limited to the one-time downloads (llama.cpp from GitHub, models from
+Hugging Face), which happen at install time or the first time you pick a new model, and the update check, which only
+asks GitHub for the latest release. If you turn on [web search for questions](#web-search-for-questions) (off by
+default), the questions you ask in command mode are also sent to the search service (your own SearXNG, or
+DuckDuckGo, Bing, Wikipedia and wttr.in) and the top result pages are downloaded; your dictations are never sent.
 
 Transcripts are kept in a local SQLite history (`%APPDATA%\LocalFlow\history.db`, last 5000 entries) so you can see
 and copy past dictations. Turn it off with `"history": {"enabled": false}` or clear it with **Clear all** in the Home window's history list.

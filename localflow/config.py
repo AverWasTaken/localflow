@@ -60,6 +60,16 @@ DEFAULTS: dict[str, Any] = {
         "run_python": True,
         "python_timeout_s": 5,       # the script is stopped after this long
         "calc_max_tokens": 400,      # output budget for the script
+        # web search for questions that need current facts ("who won the game last night"): the local AI decides
+        # whether to search, then answers from the results. OFF by default: when on, the question text is sent to
+        # the search service (searxng_url = your own SearXNG instance, tried first; otherwise the keyless
+        # DuckDuckGo / Bing / Wikipedia fallbacks, weather from wttr.in). "search ..." / "look up ..." force a
+        # search, "no web ..." forbids one; questions about selected text never search.
+        "web_search": False,
+        "searxng_url": "",           # e.g. "http://127.0.0.1:8888" (JSON format enabled); "" = not used
+        "search_pages": 2,           # result pages read for the answer
+        "search_page_chars": 1500,   # text kept per page
+        "search_timeout_s": 6.0,     # the search itself; slow pages are skipped (answered from snippets)
         # never send Ctrl+C here (terminals: Ctrl+C = interrupt; editors copy the whole line with no selection):
         # these apps are generate-only (the answer is inserted at the cursor)
         "no_capture_apps": ["windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
@@ -383,6 +393,10 @@ def apply_migrations(data: dict) -> bool:
 PERSISTED_KEYS = {"auto_style", "profiles", "process_groups", "styles", "abbreviations", "streaming", "game_mode",
                   "command_mode", "paste_last", "meetings", "transcripts", "assistant", "autocomplete",
                   "updates"}
+# keys added to an existing section after it was persisted: an existing config.json that lacks one is saved once
+# (merged with the defaults, nothing else changes) so the new keys show up in the file and are easy to edit
+ADDED_SECTION_KEYS = {"command_mode": ("web_search", "searxng_url", "search_pages", "search_page_chars",
+                                       "search_timeout_s")}
 
 
 def deep_merge(base: dict, over: dict) -> dict:
@@ -403,6 +417,7 @@ class Config:
         self._mtime = 0.0
         self.data: dict[str, Any] = copy.deepcopy(DEFAULTS)
         self._user_keys: set[str] = set()
+        self._missing_keys: list[str] = []
         self.load()
         if not self.path.exists():
             apply_migrations(self.data)   # fresh install: defaults are already current
@@ -410,6 +425,9 @@ class Config:
         elif PERSISTED_KEYS - self._user_keys:
             # upgrade: write newly introduced sections (profiles, styles, ...) into the file so they are editable
             log.info("config: adding new default sections %s", sorted(PERSISTED_KEYS - self._user_keys))
+            self.save()
+        elif self._missing_keys:
+            log.info("config: adding new default keys %s", self._missing_keys)
             self.save()
 
     # ----- access -----
@@ -461,6 +479,9 @@ class Config:
                 with open(self.path, "r", encoding="utf-8") as f:
                     user = json.load(f)
                 self._user_keys = set(user) if isinstance(user, dict) else set()
+                self._missing_keys = [f"{sec}.{k}" for sec, keys in ADDED_SECTION_KEYS.items()
+                                      if isinstance(user, dict) and isinstance(user.get(sec), dict)
+                                      for k in keys if k not in user[sec]]
                 self.data = deep_merge(DEFAULTS, user)
                 if apply_migrations(self.data) and isinstance(user, dict):
                     log.info("config: applied migrations %s", self.data["migrations"])

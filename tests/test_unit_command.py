@@ -20,11 +20,13 @@ import numpy as np  # noqa: E402
 
 from localflow import app as app_mod  # noqa: E402
 from localflow import cleanup, hotkey as hk  # noqa: E402
+from localflow import websearch  # noqa: E402
 from localflow import winutil as w  # noqa: E402
 from localflow.config import Config  # noqa: E402
 from localflow.gate import ForegroundGate  # noqa: E402
 from localflow.history import History  # noqa: E402
 from tests import test_unit_app as ta  # noqa: E402
+from tests import test_unit_webanswer as twa  # noqa: E402
 
 LCTRL, LALT, LSHIFT, LWIN = w.VK_LCONTROL, w.VK_LMENU, w.VK_LSHIFT, w.VK_LWIN
 Z, D, SPACE, ESC = 0x5A, 0x44, w.VK_SPACE, w.VK_ESCAPE
@@ -739,6 +741,185 @@ class Stats(unittest.TestCase):
         self.assertEqual((s["total_words"], s["dictations"]), (4, 1))
         p.process(audio, insert=False)          # not inserted: not counted
         self.assertEqual(h.stats()["dictations"], 1)
+
+
+# ============================================================================ questions + web search (command_mode.web_search)
+class WebQuestionFlow(AppBase):
+    def setUp(self):
+        super().setUp()
+        self.app.cleaner.answer.return_value = ("Jane Austen", {"llm": True, "ms": 9, "reason": ""})
+
+    def say(self, text):
+        self.app.stt.transcribe.return_value = SimpleNamespace(text=text, ms=5, dropped="")
+
+    def web_on(self):
+        self.app.cfg.set("command_mode.web_search", True, save=False)
+
+    def real_cleaner(self, replies):
+        """A real Cleaner (request building, Cleaner.answer) whose llama-server calls are faked."""
+        c = cleanup.Cleaner(self.app.cfg)
+        c.server.ready = True
+        c.server.proc = None
+        c.wants_calc = lambda *x, **k: False
+        replies = list(replies)
+        self.bodies = []
+
+        def post(url, json=None, timeout=None):
+            self.bodies.append(json)
+            r = replies.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return FakeResp(r)
+        c.http = SimpleNamespace(post=post)
+        self.app.cleaner = c
+        return c
+
+    def test_off_by_default_no_network_at_all(self):
+        a = self.app
+        self.assertFalse(a.cfg.get("command_mode.web_search"))
+        session = mock.Mock(side_effect=AssertionError("no HTTP session while web search is off"))
+        built = []
+
+        def make_search(**kw):
+            built.append(kw)
+            return websearch.WebSearch(session_factory=session, **kw)
+        with mock.patch.object(app_mod, "WebSearch", side_effect=make_search), \
+                mock.patch.object(app_mod.webanswer, "WebQuestion", side_effect=AssertionError("no web question")):
+            for text in ("Who won the game last night?", "What is the latest Python version?"):
+                self.say(text)
+                self.speak("command")
+            self.say("Search for the latest Python release")     # off: still a command, exactly as before
+            self.speak("command")
+        session.assert_not_called()
+        self.assertEqual((built, a._websearch), ([], None))
+        self.assertEqual([c.args for c in a.cleaner.answer.call_args_list],
+                         [("Who won the game last night?", "", "notepad.exe"),
+                          ("What is the latest Python version?", "", "notepad.exe")])
+        self.assertTrue(all(not c.kwargs for c in a.cleaner.answer.call_args_list))
+        a.cleaner.command.assert_called_once()
+        self.assertNotIn(("processing", twa.wa.STATUS_SEARCHING), a.overlay.calls)
+
+    def test_on_a_question_gets_a_web_question(self):
+        a = self.app
+        self.web_on()
+        self.say("Who won the game last night?")
+        self.speak("command")
+        args, kw = a.cleaner.answer.call_args
+        self.assertEqual(args, ("Who won the game last night?", "", "notepad.exe"))
+        web = kw["web"]
+        self.assertIsInstance(web, app_mod.webanswer.WebQuestion)
+        self.assertFalse(web.forced)
+        self.assertIs(web.searcher, a._web_searcher())          # one searcher kept between questions
+        self.assertEqual(a.overlay.answers[0][1], "Jane Austen")
+        self.assertIn("[answer]", a.history.list()[0]["raw"])   # (mock cleaner: no search ran)
+        self.assertGateIdle()
+
+    def test_forced_and_forbidden_prefixes(self):
+        a = self.app
+        self.web_on()
+        self.say("Search for the latest Python release")         # not a question by itself: the card anyway
+        self.speak("command")
+        a.cleaner.command.assert_not_called()
+        args, kw = a.cleaner.answer.call_args
+        self.assertEqual(args[0], "the latest Python release")
+        self.assertTrue(kw["web"].forced)
+        self.assertEqual(a.overlay.answers[-1][0], "Search for the latest Python release")
+        a.cleaner.answer.reset_mock()
+        self.say("Look up what's 15% of 240")                     # forced: not worked out locally
+        self.speak("command")
+        self.assertEqual(a.cleaner.answer.call_args.args[0], "what's 15% of 240")
+        self.assertTrue(a.cleaner.answer.call_args.kwargs["web"].forced)
+        a.cleaner.answer.reset_mock()
+        self.say("No web, who wrote Pride and Prejudice?")       # forbidden: today's answer from memory
+        self.speak("command")
+        a.cleaner.answer.assert_called_once_with("who wrote Pride and Prejudice?", "", "notepad.exe")
+        self.say("No web, what's 15% of 240?")
+        self.speak("command")
+        self.assertEqual(a.overlay.answers[-1][1], "36")
+        a.cleaner.command.assert_not_called()
+        self.assertEqual(self.inserted, [])
+        self.assertGateIdle()
+
+    def test_selection_questions_never_search(self):
+        a = self.app
+        self.web_on()
+        self.say("What does this mean?")
+        self.speak("command")
+        a.cleaner.answer.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe")
+        self.say("Search this paragraph for typos")               # about the selection: stays a command
+        self.speak("command")
+        a.cleaner.command.assert_called_once_with("Search this paragraph for typos", "hey team hi", "notepad.exe")
+        self.assertEqual(a.cleaner.answer.call_count, 1)
+
+    def test_searcher_follows_the_settings(self):
+        a = self.app
+        s1 = a._web_searcher()
+        self.assertIs(a._web_searcher(), s1)
+        self.assertEqual([n for n, _f in s1.providers()], ["duckduckgo", "bing", "wikipedia"])
+        a.cfg.set("command_mode.searxng_url", "10.0.0.2:8888", save=False)
+        s2 = a._web_searcher()
+        self.assertIsNot(s2, s1)
+        self.assertEqual(s2.searxng_url, "http://10.0.0.2:8888")
+        self.assertEqual([n for n, _f in s2.providers()][0], "searxng")
+
+    def test_searched_answer_end_to_end(self):
+        a = self.app
+        self.web_on()
+        self.real_cleaner(["SEARCH: super bowl 2026 winner", "The Seattle Seahawks won Super Bowl LX."])
+        fs = twa.FakeSearch([websearch.Result("Super Bowl LX - Wikipedia", "https://en.wikipedia.org/wiki/Super_Bowl_LX",
+                                              "Seattle won the Super Bowl"),
+                             websearch.Result("Super Bowl LX recap", "https://www.nfl.com/news/sb-lx", "Seattle beat")])
+        a._web_searcher = lambda: fs
+        self.say("Who won the last Super Bowl?")
+        self.speak("command")
+        calls = a.overlay.calls
+        i = calls.index(("processing", "Searching the web…"))
+        self.assertEqual(calls[i + 1], ("processing", "Reading results…"))
+        self.assertEqual(a.overlay.answers[-1][:2], ("Who won the last Super Bowl?",
+                                                     "The Seattle Seahawks won Super Bowl LX."))
+        self.assertEqual(a.last_text, "The Seattle Seahawks won Super Bowl LX.")    # paste-last inserts it
+        raw = a.history.list()[0]["raw"]
+        self.assertIn("[answer, web: searxng]", raw)
+        self.assertIn("[sources: en.wikipedia.org, nfl.com]", raw)
+        self.assertEqual(fs.queries, ["super bowl 2026 winner"])
+        self.assertIn("<sources>", self.bodies[-1]["messages"][-1]["content"])
+        self.assertEqual(self.inserted, [])
+        self.assertGateIdle()
+
+    def test_search_failure_answers_from_memory_end_to_end(self):
+        a = self.app
+        self.web_on()
+        self.real_cleaner(["SEARCH: super bowl winner", "The Kansas City Chiefs, as far as I know."])
+        a._web_searcher = lambda: twa.FakeSearch([], error="searxng: ConnectionError")
+        self.say("Who won the last Super Bowl?")
+        self.speak("command")
+        self.assertEqual(a.overlay.answers[-1][1], "The Kansas City Chiefs, as far as I know.")
+        raw = a.history.list()[0]["raw"]
+        self.assertIn("[answer]", raw)
+        self.assertNotIn("web:", raw)
+        self.assertNotIn(("processing", "Reading results…"), a.overlay.calls)
+        self.assertEqual([c for c in a.overlay.calls if c[0] == "processing"][-1], ("processing", "Working…"))
+        self.assertNotIn("<sources>", self.bodies[-1]["messages"][-1]["content"])
+        self.assertGateIdle()
+
+    def test_newer_recording_wins_during_a_search(self):
+        a = self.app
+        self.web_on()
+        self.real_cleaner(["SEARCH: super bowl winner", "The Seattle Seahawks."])
+        fs = twa.FakeSearch([websearch.Result("Super Bowl LX", "https://en.wikipedia.org/wiki/Super_Bowl_LX",
+                                              "Seattle won the super bowl")])
+        search = fs.search
+
+        def slow_search(*x, **k):
+            a._rec_id += 1                  # the user started (and released) another recording meanwhile
+            return search(*x, **k)
+        fs.search = slow_search
+        a._web_searcher = lambda: fs
+        self.say("Who won the last Super Bowl?")
+        self.speak("command")
+        self.assertNotIn(("processing", "Reading results…"), a.overlay.calls)   # its pill wins
+        self.assertEqual(getattr(a.overlay, "answers", []), [])
+        self.assertEqual(a.last_text, "The Seattle Seahawks.")
 
 
 # ============================================================================ Cleaner.command (mock HTTP)

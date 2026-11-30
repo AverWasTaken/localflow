@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap, QBrush, QPen
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
 
-from . import __version__, ask, autostart, fieldprobe, modeldl, sounds, styles, winutil
+from . import __version__, ask, autostart, fieldprobe, modeldl, sounds, styles, webanswer, winutil
 from .audio import AudioInput, default_input_name, input_device_names
 from .audioutil import normalize, peak_window_rms
 from .autocomplete import Autocomplete
@@ -34,6 +34,7 @@ from .streaming import StreamSession
 from .stt import ModelUnloaded, Transcriber
 from .tts import TtsManager
 from .uifmt import fmt_chord
+from .websearch import WebSearch
 
 try:    # transcripts / meeting recorder: optional, dictation keeps working if their deps are missing
     from .jobs import JobError, TranscriptService
@@ -176,6 +177,8 @@ class LocalFlowApp:
         self.last_result: dict = {}
         self.last_text = ""            # last successfully inserted non-empty text (dictation or command) or answer
         self._answer_until = 0.0       # monotonic time the overlay answer card hides; toasts wait until then
+        self._websearch: Optional[WebSearch] = None     # command_mode.web_search: kept (DuckDuckGo cooldown)
+        self._websearch_sig: Optional[tuple] = None
         self._mode = "dictate"         # mode of the current / last recording: dictate | command
         self._target = (0, "", "")     # command mode: (hwnd, exe, title) of the window at key-down
         self._cmd_stop_sent = False
@@ -676,7 +679,8 @@ class LocalFlowApp:
                 self._job_ov(rid, "info", "No command heard")
                 return
             log.info("command: %r (app=%s, %.1fs audio, stt %d ms)", instruction[:150], exe or "?", dur, res.ms)
-            if cfg.get("command_mode.answer_questions", True) and ask.is_question(instruction):
+            if cfg.get("command_mode.answer_questions", True) and \
+                    (ask.is_question(instruction) or self._web_question(instruction)):
                 return self._answer_question(rid, instruction, target, dur, res.ms, t_rel)
             selection = ""
             if self._can_capture(exe):
@@ -750,26 +754,72 @@ class LocalFlowApp:
         cst, sel = capture_selection(int(self.cfg.get("command_mode.capture_timeout_ms", 600)), target_hwnd=hwnd)
         return sel if cst == "text" else ""
 
+    def _web_on(self) -> bool:
+        return bool(self.cfg.get("command_mode.web_search", False))
+
+    def _web_question(self, instruction: str) -> bool:
+        """With web search on, "search ..." / "look up ..." (not about selected text) and "no web <question>" go to
+        the answer card too, though is_question() alone would treat them as commands."""
+        if not self._web_on():
+            return False
+        rest, force = webanswer.split_prefix(ask.question_text(instruction))
+        if force is True:
+            return not ask.references_text(rest)
+        return force is False and ask.is_question(rest)
+
+    def _web_searcher(self) -> WebSearch:
+        """The app's WebSearch, rebuilt when its settings change (it keeps the DuckDuckGo cooldown between
+        questions). No connection is made until a question searches."""
+        cfg = self.cfg
+
+        def num(key, default):
+            try:
+                return float(cfg.get("command_mode." + key, default))
+            except (TypeError, ValueError):
+                return float(default)
+        timeout = max(1.0, min(60.0, num("search_timeout_s", 6.0)))
+        sig = (str(cfg.get("command_mode.searxng_url", "") or ""), timeout,
+               int(max(200, min(20000, num("search_page_chars", 1500)))))
+        if self._websearch is None or sig != self._websearch_sig:
+            self._websearch = WebSearch(searxng_url=sig[0], timeout_s=timeout,
+                                        page_timeout_s=min(timeout, webanswer.PAGE_BUDGET_S), page_chars=sig[2])
+            self._websearch_sig = sig
+        return self._websearch
+
     def _answer_question(self, rid, instruction: str, target, dur: float, stt_ms: int, t_rel: float) -> None:
         """Command mode question: answer it in the overlay card (exactly when it is a time span / arithmetic,
-        otherwise via the LLM). Nothing is inserted; the answer becomes last_text so paste-last can insert it."""
+        otherwise via the LLM, with a web search first when command_mode.web_search is on and the question needs
+        one). Nothing is inserted; the answer becomes last_text so paste-last can insert it."""
         hwnd, exe, title = target
         cfg = self.cfg
         question = ask.question_text(instruction)
+        # web on: "search ..." / "look up ..." force a search (sent without the prefix), "no web ..." forbids one
+        q, force = webanswer.split_prefix(question) if self._web_on() else (question, None)
         selection = ""
-        ans = ask.quick_answer(question, datetime.now())
+        web = None
+        ans = None if force else ask.quick_answer(q, datetime.now())
         info = {"ms": 0, "llm": False}
         if not ans:
-            if ask.references_text(question):
+            if ask.references_text(q):          # about the selected text: never searched
                 selection = self._question_selection(hwnd, exe)
                 log.info("command: question selection %s", f"{len(selection)} chars" if selection else "none")
-            ans, info = self.cleaner.answer(question, selection, exe)
+            elif force is not False and self._web_on():
+                web = webanswer.WebQuestion(cfg, self.cleaner, self._web_searcher(), forced=force is True,
+                                            on_status=lambda text: self._job_ov(rid, "processing", text))
+            if web is not None:
+                ans, info = self.cleaner.answer(q, selection, exe, web=web)
+            else:
+                ans, info = self.cleaner.answer(q, selection, exe)
             if not ans:
                 why = info.get("reason") or "no answer"
                 return self._command_failed(why, instruction, exe, title, dur, toast=f"Couldn't answer: {why}", rid=rid)
         self.last_text = ans
         total_ms = int((time.perf_counter() - t_rel) * 1000)
         note = f"  [answer, on selection: {len(selection)} chars]" if selection else "  [answer]"
+        if web is not None and web.searched:
+            note = f"  [answer, web: {web.provider or 'search'}]"
+            if web.domains:
+                note += f"  [sources: {', '.join(web.domains)}]"
         if info.get("python"):
             note += "  [python]"
         try:
