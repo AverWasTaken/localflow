@@ -365,8 +365,9 @@ guessed: you get "Couldn't answer: calculation failed".
   [web search](#web-search-for-questions) on they are looked up instead. A computed answer never searches.
 - A question asked with text selected never runs code.
 - A command that is not a question ("convert 10 km to miles") types the computed result at the cursor instead of
-  showing a card. A calculation asked without a question word ("if I split 147 dollars four ways, how much does
-  each person pay") still gets the card.
+  showing a card. If the AI decided it was not a calculation and typed an answer from its own knowledge, the pill
+  says "Typed · Not calculated". A calculation asked without a question word ("if I split 147 dollars four ways,
+  how much does each person pay") still gets the card.
 - History entries are marked `[python]` for a script result, `[local calc]` for an exact local answer and
   `[no calc]` when the calculator was tried but the AI answered from memory.
 - Config keys in `command_mode`: `run_python` (true), `python_timeout_s` (5.0), `calc_max_tokens` (400).

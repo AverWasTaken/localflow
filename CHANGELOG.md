@@ -10,7 +10,8 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
   takes longer than 0.3 s, and "Fixing code…" when the first script failed and a fixed one is written.
 - The pill above the answer card says "Answer · Calculated" for a result computed by a script or worked out exactly,
   and "Answer · Not calculated" when the calculator was tried but the AI answered from its own knowledge. History
-  entries get `[local calc]` and `[no calc]` next to the existing `[python]`. A failed calculation now says
+  entries get `[local calc]` and `[no calc]` next to the existing `[python]`. A command typed at the cursor that the
+  AI answered from its own knowledge shows "Typed · Not calculated" on the pill. A failed calculation now says
   "Couldn't answer: calculation failed".
 
 ### Fixed
