@@ -85,7 +85,10 @@ class HistoryBatching(Base):
     def test_refresh_during_batching_cancels(self):
         h, lst = self.make()
         lst.refresh(force=True)
-        lst._add_batch()                                    # part way through
+        from unittest import mock
+        import localflow.history_ui as hui
+        with mock.patch.object(hui, "BATCH_MS", 0):         # one entry per batch, so a fast machine can't finish here
+            lst._add_batch()                                # part way through
         self.assertTrue(lst.loading())
         lst.search.setText("number 1")                      # 1, 10-19 match
         lst._debounce.stop()
