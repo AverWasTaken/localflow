@@ -1024,6 +1024,36 @@ class WebQuestionFlow(AppBase):
                                                   on_status=mock.ANY)
         self.assertEqual(a.cleaner.answer.call_count, 1)
 
+    def test_currency_conversion_is_always_searched(self):
+        a = self.app
+        self.web_on()
+        for text in ("Ugh. 20 GBP to JPY.", "What is twelve dollars in yen?"):
+            a.cleaner.answer.reset_mock()
+            self.say(text)                      # the first is not a question by itself: the card anyway
+            self.speak("command")
+            self.assertTrue(a.cleaner.answer.call_args.kwargs["web"].forced, text)
+        a.cleaner.command.assert_not_called()
+        self.assertEqual(self.inserted, [])
+
+    def test_editing_amounts_in_selected_text_stays_a_command(self):
+        a = self.app
+        self.web_on()
+        self.say("Change 20 GBP to JPY")
+        self.speak("command")
+        a.cleaner.answer.assert_not_called()
+        a.cleaner.command.assert_called_once_with("Change 20 GBP to JPY", "hey team hi", "notepad.exe",
+                                                  on_status=mock.ANY)
+
+    def test_currency_conversion_without_web_search_is_not_guessed(self):
+        a = self.app
+        self.real_cleaner([])                   # any model request would fail the test (no replies)
+        self.say("20 GBP to JPY")
+        self.speak("command")
+        self.assertEqual(self.bodies, [])
+        self.assertEqual(self.inserted, [])
+        self.assertIn(("error", "Couldn't answer: " + pycalc.REASON_NEEDS_WEB), a.overlay.calls)
+        self.assertGateIdle()
+
     def test_searcher_follows_the_settings(self):
         a = self.app
         s1 = a._web_searcher()

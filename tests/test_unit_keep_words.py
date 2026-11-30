@@ -249,6 +249,52 @@ class Kept(unittest.TestCase):
         self.same("call me tomorrow or today", "Call me today or tomorrow.")
 
 
+class KeptDeletions(unittest.TestCase):
+    """Swear words / intensifiers and "please" are content: when the model drops one between two kept words, it comes
+    back. Every other deletion is still the model's call."""
+
+    def test_swear_word_between_kept_words(self):
+        self.assertEqual(fix("is the server ready for fucking fifty thousand players",
+                             "Is the server ready for 50,000 players?"),
+                         "Is the server ready for fucking 50,000 players?")
+        self.assertEqual(fix("this damn printer jammed again", "This printer jammed again."),
+                         "This damn printer jammed again.")
+        self.assertEqual(fix("the deploy is so freaking slow today", "the deploy is so slow today"),
+                         "the deploy is so freaking slow today")
+
+    def test_please(self):
+        self.assertEqual(fix("could you please check the logs", "Could you check the logs?"),
+                         "Could you please check the logs?")
+        self.assertEqual(fix("find me a song like this one please", "Find me a song like this one?"),
+                         "Find me a song like this one please?")
+        self.assertEqual(fix("could you pls check the logs", "could you check the logs", word_map=CASUAL_WM),
+                         "could you pls check the logs")
+
+    def test_commas_in_the_raw(self):
+        self.assertEqual(fix("it is, like, fucking, broken", "It is broken."), "It is fucking broken.")
+
+    def test_not_next_to_a_comma_in_the_output(self):
+        # which side of the comma the word belongs on is unknown: leave the model's text alone
+        self.assertEqual(fix("wow damn that looks good", "Wow, that looks good."), "Wow, that looks good.")
+        self.assertEqual(fix("send it please and then call me", "Send it, and then call me."),
+                         "Send it, and then call me.")
+
+    def test_other_deletions_untouched(self):
+        # a retracted part and the correction words are gone on purpose; "shit" goes with them
+        self.assertEqual(fix("move it to the shit no wait the blue folder", "Move it to the blue folder."),
+                         "Move it to the blue folder.")
+        self.assertEqual(fix("damn it the build broke", "The build broke."), "The build broke.")
+
+    def test_stutters_stay_removed(self):
+        self.assertEqual(fix("please please send it", "Please send it."), "Please send it.")
+        self.assertEqual(fix("send it please please", "Send it."), "Send it.")
+
+    def test_not_across_a_sentence_break_or_at_the_start(self):
+        self.assertEqual(fix("we are done damn. the rest waits", "We are done. The rest waits."),
+                         "We are done. The rest waits.")
+        self.assertEqual(fix("please send me the file", "Send me the file."), "Send me the file.")
+
+
 class SettingsWords(unittest.TestCase):
     """Swaps the user's own settings ask for keep working (the "aj" -> "aiden morales" prank)."""
 
@@ -384,6 +430,40 @@ class CleanerIntegration(unittest.TestCase):
         out, _ = self.make("They did a hashtag follow Reyna players and then the bot snapped.").clean(
             "they did a hashtag follow players and then the bot snapped", "neutral", vocab=["Reyna"])
         self.assertEqual(out, "They did a hashtag follow players and then the bot snapped.")
+
+
+class OutputTidy(unittest.TestCase):
+    """Cleaner.clean() after keep_words: leftover hesitations (neutral / casual / code) and "slash <command>"."""
+
+    def make(self, llm_out):
+        cfg = Config(path=Path(tempfile.mkdtemp()) / "cfg.json")
+        cl = Cleaner(cfg)
+        cl.server.ready = True
+        cl._llm = lambda *a, **k: llm_out
+        return cl
+
+    RAW = "um so did the slash ban thing work for everyone yet"
+
+    def test_neutral(self):
+        out, info = self.make("Um, so did the /ban/ thing work for everyone yet?").clean(self.RAW, "neutral")
+        self.assertEqual(out, "So did the /ban thing work for everyone yet?")
+        self.assertTrue(info["llm"])
+
+    def test_streaming_unit(self):
+        out, _ = self.make("Um, so did the slash ban thing work for everyone yet?").clean(
+            self.RAW, "neutral", context="Earlier text.", final=False)
+        self.assertEqual(out, "So did the /ban thing work for everyone yet?")
+
+    def test_casual_and_code(self):
+        out, _ = self.make("um so did the slash ban thing work for everyone yet").clean(self.RAW, "casual")
+        self.assertEqual(out, "so did the /ban thing work for everyone yet")
+        out, _ = self.make("um so did the `slash ban` thing work").clean("um so did the slash ban thing work", "code")
+        self.assertEqual(out, "so did the `/ban` thing work")
+
+    def test_slash_in_every_style(self):
+        for style in ("professional", "email"):
+            out, _ = self.make("Did the slash ban thing work for everyone yet?").clean(self.RAW, style)
+            self.assertEqual(out, "Did the /ban thing work for everyone yet?", style)
 
 
 class LocalFlowFamilyRouting(unittest.TestCase):

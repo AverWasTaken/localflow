@@ -715,10 +715,11 @@ class LocalFlowApp:
                 return
             log.info("command: %r (app=%s, %.1fs audio, stt %d ms)", instruction[:150], exe or "?", dur, res.ms)
             # a calculation asked without a leading question word ("if I split 147 dollars four ways how much does
-            # each person pay") is a question too: the card shows the computed result instead of a typed guess
+            # each person pay") is a question too: the card shows the computed result instead of a typed guess; so is
+            # a currency conversion ("15 USD to IDR"), which needs a web search for today's rate
             if cfg.get("command_mode.answer_questions", True) and \
                     (ask.is_question(instruction) or self._web_question(instruction) or
-                     pycalc.calc_question(instruction)):
+                     pycalc.calc_question(instruction) or pycalc.currency_question(instruction)):
                 return self._answer_question(rid, instruction, target, dur, res.ms, t_rel)
             selection = ""
             if self._can_capture(exe):
@@ -882,7 +883,9 @@ class LocalFlowApp:
                 selection = self._question_selection(hwnd, exe)
                 log.info("command: question selection %s", f"{len(selection)} chars" if selection else "none")
             elif force is not False and self._web_on():
-                web = webanswer.WebQuestion(cfg, self.cleaner, self._web_searcher(), forced=force is True,
+                # a currency conversion is always searched: the model would answer with a made-up rate
+                web = webanswer.WebQuestion(cfg, self.cleaner, self._web_searcher(),
+                                            forced=force is True or pycalc.currency_question(q),
                                             on_status=self._status_cb(rid))
             if web is not None:
                 ans, info = self.cleaner.answer(q, selection, exe, web=web, on_status=self._status_cb(rid))

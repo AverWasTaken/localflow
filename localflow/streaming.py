@@ -571,7 +571,8 @@ class StreamSession:
             llm = bool(self._units) and all(u.llm for u in self._units)
             reasons = sorted({u.reason for u in self._units if u.reason})
             units = len(self._units)
-        joined = join_pieces(parts, pauses if self.paragraphs else None, self.para_pause_ms, raws=raws)
+        joined = join_pieces(parts, pauses if self.paragraphs else None, self.para_pause_ms, raws=raws,
+                             caps=bool(self.sd.get("capitalize", True)) and not self.sd.get("lowercase"))
         text = textproc.apply_style(joined, self.sd, self.abbr, self.words)
         raw = " ".join(t for t in self._texts if t).strip()
         res = StreamResult(
@@ -593,18 +594,40 @@ class StreamSession:
 _LIST_LINE_RE = re.compile(r"^(?:- |\d+\. )")
 
 
+# a piece ending in one of these words (or "...", a comma) stops mid-sentence: never a paragraph break after it
+_DANGLING = frozenset("a an the like to and or but of for with from at by into about as than because if my your our "
+                      "their its".split())
+_SENT_END_RE = re.compile(r"[.!?](?:\s|$)")
+
+
+def _mid_sentence(text: str) -> bool:
+    """``text`` (the joined output so far) stops in the middle of a sentence."""
+    t = text.rstrip()
+    if t.endswith(("...", "\u2026", ",", ";", ":", "-", "\u2014")):
+        return True
+    m = re.search(r"([^\W\d_]+)['\u2019\")\]]*$", t)
+    return bool(m) and m.group(1).lower() in _DANGLING
+
+
 def join_pieces(parts: list[str], pauses: Optional[list[int]] = None, para_pause_ms: int = 900,
-                raws: Optional[list[str]] = None) -> str:
+                raws: Optional[list[str]] = None, caps: Optional[bool] = None) -> str:
     """Join cleaned pieces. With ``pauses`` (ms of silence before each piece) a long pause after a paragraph that
     already holds >= 3 sentences starts a new paragraph - what the LLM does on its own in a single long pass.
     ``raws`` (raw STT text parallel to ``parts``) is used to count sentences: styles like casual drop the periods,
-    so the cleaned piece alone would never reach 3 sentences."""
+    so the cleaned piece alone would never reach 3 sentences; a raw piece without any sentence punctuation (the
+    speech model often writes none in a long run) is counted from the cleaned piece instead. No break after a piece
+    that stops mid-sentence ("...", a comma, "the", "and") or, when the style capitalizes sentences (``caps``; None =
+    the first piece starts with a capital), before a piece that starts lowercase."""
     out, sentences, words = "", 0, 0
+    if caps is None:
+        first = next((p.strip() for p in parts if p and p.strip()), "")
+        caps = first[:1].isupper()
     for k, p in enumerate(parts):
         p = p.strip(" ")
         if not p:
             continue
-        brk = bool(pauses) and k > 0 and pauses[k] >= para_pause_ms and sentences >= 3 and words >= 35
+        brk = (bool(pauses) and k > 0 and pauses[k] >= para_pause_ms and sentences >= 3 and words >= 35
+               and not _mid_sentence(out) and not (caps and p[:1].islower()))
         if not out:
             out = p
         elif out.endswith("\n") or p.startswith("\n"):
@@ -624,10 +647,12 @@ def join_pieces(parts: list[str], pauses: Optional[list[int]] = None, para_pause
         if out.endswith("\n"):
             sentences = words = 0
         src = raws[k] if raws is not None and k < len(raws) and raws[k] else p
+        if not _SENT_END_RE.search(src):
+            src = p                 # an unpunctuated raw piece: count the cleaned piece's sentences
         if "\n" in p.strip():
             # the piece already holds a line/paragraph break: count only what follows it (cleaned text)
             p = src = p.rsplit("\n", 1)[-1]
             sentences = words = 0
-        sentences += len(re.findall(r"[.!?](?:\s|$)", src))
+        sentences += len(_SENT_END_RE.findall(src))
         words += len(p.split())
     return out

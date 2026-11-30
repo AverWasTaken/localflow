@@ -153,6 +153,32 @@ class Helpers(unittest.TestCase):
         # the second paragraph starts counting afresh
         self.assertEqual(join_pieces([long3, short, short], [0, 1500, 1500]), long3 + "\n\n" + short + " " + short)
 
+    def test_join_pieces_counts_cleaned_sentences_when_the_raw_has_no_punctuation(self):
+        raw = ("so the plan for tomorrow is simple we meet at nine we review the numbers and then we split up into "
+               "teams the design team takes the new screens and the backend team keeps fixing the login bugs")
+        cleaned = ("So the plan for tomorrow is simple. We meet at nine. We review the numbers, and then we split up "
+                   "into teams. The design team takes the new screens, and the backend team keeps fixing the "
+                   "login bugs.")
+        nxt = "After lunch we regroup."
+        self.assertEqual(join_pieces([cleaned, nxt], [0, 1200], raws=[raw, "after lunch we regroup"]),
+                         cleaned + "\n\n" + nxt)
+        # a punctuated raw is still what counts (casual drops the periods in the cleaned piece)
+        casual = cleaned.lower().replace(".", "").replace(",", "")
+        self.assertEqual(join_pieces([casual, "after lunch we regroup"], [0, 1200], raws=[cleaned, nxt]),
+                         casual + "\n\nafter lunch we regroup")
+
+    def test_join_pieces_no_break_mid_sentence(self):
+        long3 = ("Alpha beta gamma delta epsilon zeta eta theta iota kappa. Lambda mu nu xi omicron pi rho sigma tau "
+                 "upsilon. Phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu.")
+        for tail in (" And then we went to the", " So we waited and...", " The first thing was,"):
+            self.assertEqual(join_pieces([long3 + tail, "Next part."], [0, 1500]), long3 + tail + " Next part.")
+        # a capitalized style: a piece starting lowercase continues the sentence
+        self.assertEqual(join_pieces([long3, "and the rest of it."], [0, 1500]), long3 + " and the rest of it.")
+        # a lowercase style (caps=False): lowercase pieces still get their break
+        low = long3.lower()
+        self.assertEqual(join_pieces([low, "next part"], [0, 1500], caps=False), low + "\n\nnext part")
+        self.assertEqual(join_pieces([low, "next part"], [0, 1500]), low + "\n\nnext part")   # inferred
+
     def test_join_pieces(self):
         self.assertEqual(join_pieces(["One.", "Two."]), "One. Two.")
         self.assertEqual(join_pieces(["One.", "", "Two."]), "One. Two.")

@@ -27,7 +27,9 @@ An output word is supported when
 
 Changes are judged per aligned region, all or nothing: if any output word in a region is unsupported, the whole
 region goes back to the spoken words ("voice are" -> "yaw is", not "yaw are"); an unsupported insertion is removed.
-Deletions are never touched (removing fillers and retracted words is the model's job). Never raises.
+Deletions are left alone (removing fillers and retracted words is the model's job), with one exception: a deletion
+made only of swear words / intensifiers or "please" (_KEEP_DELETED) whose neighbours on both sides were kept as
+spoken, with only a space between them in the output, is put back ("ready for fucking 10,000 users" -> "ready for 10,000 users" gets its word back). Never raises.
 """
 from __future__ import annotations
 
@@ -88,6 +90,10 @@ _SYMBOLS = frozenset({"paren", "parens", "parenthesis", "bracket", "brackets", "
                       "semicolon", "underscore"})
 _SYMBOL_PAIRS = frozenset({("question", "mark"), ("exclamation", "point"), ("exclamation", "mark"), ("new", "line"),
                            ("new", "paragraph"), ("full", "stop")})
+
+# words that are content, not filler: the model sometimes drops them, and a deletion made only of these is put back
+_KEEP_DELETED = frozenset({"fuck", "fucking", "fuckin", "fucked", "freaking", "freakin", "fricking", "frickin",
+                           "shit", "shitty", "damn", "damned", "goddamn", "goddamned", "please"})
 
 # light grammar fixes the cleanup prompt allows
 _HOMOPHONES = [frozenset(g) for g in (("their", "there", "theyre"), ("your", "youre"), ("then", "than"),
@@ -476,6 +482,47 @@ class Revert:
     pos: int
 
 
+def _kept_deletion(raw: str, out: str, r: _Side, o: _Side, ops: list, k: int, raw_tok_users: dict,
+                   keep_case: set) -> Optional[tuple]:
+    """The edit that puts back the deletion ``ops[k]`` when it holds only _KEEP_DELETED words and both neighbours
+    are matched, unchanged words (only a space between them in the output: after a comma the word could land on the
+    wrong side of it), or it is the last spoken
+    word(s) after a matched one ("... like Maze Runner please?"); else None."""
+    _tag, i1, i2, j1, _j2 = ops[k]
+    rw = [c[0] for c in r.canon]
+    words = rw[i1:i2]
+    if not words or not set(words) <= _KEEP_DELETED:
+        return None
+    last = k == len(ops) - 1 and i2 == len(rw)
+    if not (0 < k and ops[k - 1][0] == "equal" and (last or (k < len(ops) - 1 and ops[k + 1][0] == "equal"))):
+        return None
+    # "please please send" -> "Please send": a stutter
+    if rw[i1 - 1] in words or (not last and rw[i2] in words) or any(a == b for a, b in zip(words, words[1:])):
+        return None
+    rlo, rhi = r.canon[i1][1], r.canon[i2 - 1][2]
+    if any(not raw_tok_users.get(t, set()) <= set(range(i1, i2)) for t in range(rlo, rhi + 1)):
+        return None
+    toks = [t for t in range(rlo, rhi + 1) if t in raw_tok_users]
+    if not toks:
+        return None
+    rep = _restore_words(r, toks, keep_case)
+    prv = o.canon[j1 - 1][2]
+    e_prev = o.toks[prv][2]
+    if last:
+        # the end of the output: only closing punctuation after the last kept word
+        if prv != len(o.toks) - 1 or re.search(r"[^\s.!?]", out[e_prev:]):
+            return None
+        return e_prev, e_prev, " " + rep, Revert("", rep, e_prev)
+    nxt = o.canon[j1][1]
+    if prv >= nxt:
+        return None
+    s_next = o.toks[nxt][1]
+    gap = out[e_prev:s_next]
+    if not gap or gap.strip(" "):
+        return None
+    return s_next, s_next, rep + " ", Revert("", rep, s_next)
+
+
 def repair(raw: str, out: str, vocab: Iterable[str] = (), abbreviations: Optional[dict] = None,
            word_map: Optional[dict] = None, settings_text: Iterable[str] = (),
            sound_alike: bool = True) -> tuple[str, list[Revert]]:
@@ -544,11 +591,14 @@ def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike
     caps = any(t[0][:1].isupper() for t in o.toks if t[0][:1].isalpha() and _sentence_start(out, t[1]))
     edits: list[tuple[int, int, str, Revert]] = []      # (start, end, replacement) on out
     n_del = 0
-    for tag, i1, i2, j1, j2 in ops:
+    for k, (tag, i1, i2, j1, j2) in enumerate(ops):
         if tag == "equal":
             continue
         if tag == "delete":
             n_del += 1
+            ins = _kept_deletion(raw, out, r, o, ops, k, raw_tok_users, keep_case)
+            if ins is not None:
+                edits.append(ins)
             continue
         r_c, o_c = rw[i1:i2], ow[j1:j2]
         olo, ohi = o.canon[j1][1], o.canon[j2 - 1][2]

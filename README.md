@@ -389,6 +389,10 @@ guessed: you get "Couldn't answer: calculation failed".
 
 - Questions that need live data (exchange rates, stock prices, the time in another city) are not calculated; with
   [web search](#web-search-for-questions) on they are looked up instead. A computed answer never searches.
+- Currency conversions ("15 USD to IDR", "what is fifteen dollars in IDR") always get the card, even without a question
+  word, and are never answered from the AI's memory: with web search on they are always searched, and if the search
+  finds nothing you get "Couldn't answer: web search found no exchange rate". With web search off you get
+  "Couldn't answer: currency conversion needs web search".
 - A question asked with text selected never runs code.
 - A command that is not a question ("convert 10 km to miles") types the computed result at the cursor instead of
   showing a card. If the AI decided it was not a calculation and typed an answer from its own knowledge, the pill
@@ -415,7 +419,8 @@ history entry is marked `[answer, web: <provider>]` with those sites.
   localhost or your local network.
 - **When it searches.** The local AI decides per question. Start with "search", "look up" or "google" to force a
   search ("look up the population of Canada"), or with "no web" to answer from the AI's own knowledge. Time spans,
-  simple maths and calculations are still worked out locally without a search.
+  simple maths and calculations are still worked out locally without a search. Currency conversions are always
+  searched.
 - **Your own SearXNG.** Put your instance's address in **SearXNG address** (`command_mode.searxng_url`), for example
   `http://127.0.0.1:8888` or a machine on your network. It is tried first, and its direct answers and infoboxes are used
   before the result list. Typing an address turns automatic Tailscale discovery off. The JSON format must be enabled in
