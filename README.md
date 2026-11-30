@@ -270,7 +270,7 @@ that fix.
 
 Settings > Dictionary > **Learn from your edits** lists what it learned, with **Remove selected** and **Clear all**.
 Its switch turns the feature off: LocalFlow then stops reading and stops using the list (the list is kept). Config
-keys: `learning.enabled`, `learning.watch_s` (20), `learning.max_prompt` (20), `learning.max_read_ms` (150: a slower
+keys: `learning.enabled`, `learning.watch_s` (20), `learning.max_prompt` (20), `learning.max_read_ms` (250: a slower
 read of the text box ends the watch, so a slow app is never held up) and `learning.exclude_apps`. The fixes are stored
 in `learning.corrections` in config.json.
 

@@ -216,7 +216,7 @@ DEFAULTS: dict[str, Any] = {
     # fix with a similar-looking or same-sounding one ("Jon" -> "John") is added to corrections, and the max_prompt
     # most used are shown to the cleanup model and Whisper on later dictations. Never in password fields, private
     # windows, autocomplete.exclude_apps or exclude_apps here. A text read slower than max_read_ms ends the watch.
-    "learning": {"enabled": True, "watch_s": 20, "max_prompt": 20, "max_read_ms": 150, "exclude_apps": [],
+    "learning": {"enabled": True, "watch_s": 20, "max_prompt": 20, "max_read_ms": 250, "exclude_apps": [],
                  "corrections": []},     # [{"from", "to", "count", "last"}], written by LocalFlow
     "snippets": {},             # {"spoken trigger": "expansion text"}
     "history": {"enabled": True, "max_entries": 5000,

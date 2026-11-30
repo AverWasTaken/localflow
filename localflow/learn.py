@@ -501,7 +501,7 @@ class EditLearner:
                 log.info("learn: not watching (%s)", why)
                 return
             job = Watch(text, hwnd, exe, self._clock(), _num(self.cfg, "learning.watch_s", 20.0),
-                        _num(self.cfg, "learning.max_read_ms", 150.0), self.settle_s)
+                        _num(self.cfg, "learning.max_read_ms", 250.0), self.settle_s)
             self._ensure_thread()
             self._q.put(("watch", job))
         except Exception:
