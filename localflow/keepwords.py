@@ -515,7 +515,7 @@ def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike
     # the sound-alike rule never swaps away a dictionary / settings word or a name said mid-sentence
     names = {t[0].lower() for t in r.toks if t[0][:1].isupper()
              and (not _sentence_start(raw, t[1]) or _HONORIFIC_RE.search(raw[:t[1]]))}
-    protected = vocab_words | settings_words | {_alnum(k.replace("’", "").replace("'", "")) for k in keep_case | names}
+    protected = vocab_words | settings_words | {k.replace("’", "").replace("'", "") for k in keep_case | names}
     ctx = _Ctx({}, vocab_words, settings_words, bool(sound_alike), protected - {"i"})
 
     rw = [c[0] for c in r.canon]

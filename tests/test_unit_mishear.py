@@ -77,6 +77,9 @@ class NamesAndDictionaryProtected(unittest.TestCase):
         self.assertEqual(fix("ask Ryan about it", "Ask rain about it."), "Ask Ryan about it.")
         self.assertEqual(fix("tell Ken the build failed", "Tell can the build failed."), "Tell Ken the build failed.")
 
+    def test_name_with_accent(self):
+        self.assertEqual(fix("say hi to Renée for me", "Say hi to Rainy for me."), "Say hi to Renée for me.")
+
     def test_name_after_honorific(self):
         self.assertEqual(fix("the plumber Mr. Leek will come by Tuesday", "The plumber Mr. Leak will come by Tuesday."),
                          "The plumber Mr. Leek will come by Tuesday.")
