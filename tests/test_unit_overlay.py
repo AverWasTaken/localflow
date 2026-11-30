@@ -132,9 +132,14 @@ class OverlayAnswerCard(unittest.TestCase):
         ov._apply_answer(Q, A, 5000, label)
         self.finish()
         self.assertEqual((ov._mode, ov._text), ("answer", label))
-        self.assertGreater(ov._pw, plain)
-        self.assertLessEqual(ov._pw, O.MAX_PILL_W)
-        self.assertEqual(ov._elided(label, ov._pw - 34 - 16), label)            # it fits: not cut
+        from PySide6.QtGui import QFontInfo
+        tw = ov._target_width("answer", label)
+        why = (f"pw={ov._pw} plain={plain} target={tw} textw={ov._text_width(label)} wanim={ov._wanim.state()} "
+               f"font={QFontInfo(ov._font).family()!r} elided={ov._elided(label, tw - 34 - 16)!r}")
+        self.assertGreater(ov._pw, plain, why)
+        self.assertLessEqual(ov._pw, O.MAX_PILL_W, why)
+        self.assertAlmostEqual(ov._pw, tw, delta=0.6, msg=why)                  # the pill grew to fit the label
+        self.assertEqual(ov._elided(label, ov._pw - 34 - 16), label, why)       # it fits: not cut
         self.assertIsNotNone(ov._card)                                          # the card itself is unchanged
         self.assertFalse(ov.grab().toImage().isNull())
 
