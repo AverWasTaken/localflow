@@ -228,6 +228,19 @@ class Flow(unittest.TestCase):
                      "did not find it", "Do not guess"):
             self.assertIn(must, p)
 
+    def test_prompt_asks_for_one_fact_with_examples(self):
+        p = wa.WEB_ANSWER_SYSTEM_PROMPT
+        for must in ("only the one fact", "25 words", "averages", "exact amount", "According to"):
+            self.assertIn(must, p)
+        fs = FakeSearch(PY_RESULTS)
+        c = self.make(["Python 3.15.2"], search=fs, forced=True)
+        self.ask(c, "what's the latest python version")
+        msgs = self.bodies[-1]["messages"]
+        self.assertEqual(len(msgs), 2 + 2 * len(wa.WEB_ANSWER_SHOTS))   # system, example turns, question
+        self.assertEqual([m["role"] for m in msgs[1:-1]], ["user", "assistant"] * len(wa.WEB_ANSWER_SHOTS))
+        for _, a in wa.WEB_ANSWER_SHOTS:
+            self.assertLessEqual(len(a.split()), 25)
+
     def test_forced_search_skips_router_and_calculator(self):
         fs = FakeSearch([Result("R", "https://r.example/", "s")])
         c = self.make(["Found it."], search=fs, forced=True)
