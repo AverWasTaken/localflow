@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap, QBrush, QPen
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
 
-from . import __version__, ask, autostart, fieldprobe, modeldl, sounds, styles, webanswer, winutil
+from . import __version__, ask, autostart, fieldprobe, modeldl, pycalc, sounds, styles, webanswer, winutil
 from .audio import AudioInput, default_input_name, input_device_names
 from .audioutil import normalize, peak_window_rms
 from .autocomplete import Autocomplete
@@ -102,6 +102,27 @@ def make_icon(state: str = "ready") -> QIcon:
     p.end()
     return QIcon(pm)
 
+
+def _calc_note(info: dict, exact: bool = False) -> str:
+    """History note saying how a command / answer was worked out: by a Python script, exactly without the model, or
+    by the model after the calculator declined (its numbers are not computed)."""
+    if info.get("python"):
+        return "  [python]"
+    if exact:
+        return "  " + pycalc.NOTE_EXACT
+    if info.get("calc") == "declined":
+        return "  " + pycalc.NOTE_NOT_CALCULATED
+    return ""
+
+
+def _calc_label(info: dict, exact: bool = False) -> str:
+    """Pill label above the answer card for a calculation: computed (script or exact), or tried and answered from
+    the model's memory instead. "" for any other answer (the plain ANSWER_LABEL)."""
+    if info.get("python") or exact:
+        return pycalc.LABEL_CALCULATED
+    if info.get("calc") == "declined":
+        return pycalc.LABEL_NOT_CALCULATED
+    return ""
 
 class Bridge(QObject):
     """Cross-thread -> Qt main thread signals."""
@@ -683,8 +704,11 @@ class LocalFlowApp:
                 self._job_ov(rid, "info", "No command heard")
                 return
             log.info("command: %r (app=%s, %.1fs audio, stt %d ms)", instruction[:150], exe or "?", dur, res.ms)
+            # a calculation asked without a leading question word ("if I split 147 dollars four ways how much does
+            # each person pay") is a question too: the card shows the computed result instead of a typed guess
             if cfg.get("command_mode.answer_questions", True) and \
-                    (ask.is_question(instruction) or self._web_question(instruction)):
+                    (ask.is_question(instruction) or self._web_question(instruction) or
+                     pycalc.calc_question(instruction)):
                 return self._answer_question(rid, instruction, target, dur, res.ms, t_rel)
             selection = ""
             if self._can_capture(exe):
@@ -703,7 +727,7 @@ class LocalFlowApp:
                 log.info("command: selection %s", f"{len(selection)} chars" if selection else "none")
             else:
                 log.info("command: %s is generate-only (no selection capture)", exe or "unknown app")
-            text, info = self.cleaner.command(instruction, selection, exe)
+            text, info = self.cleaner.command(instruction, selection, exe, on_status=self._status_cb(rid))
             if not text:
                 why = info.get("reason") or "no answer"
                 return self._command_failed(why, instruction, exe, title, dur, rid=rid,
@@ -723,8 +747,7 @@ class LocalFlowApp:
             self.last_text = text
             total_ms = int((time.perf_counter() - t_rel) * 1000)
             note = f"  [on selection: {len(selection)} chars]" if selection else ""
-            if info.get("python"):
-                note += "  [python]"
+            note += _calc_note(info)
             try:
                 self.history.record_stats(kind="command")
             except Exception:
@@ -737,7 +760,10 @@ class LocalFlowApp:
                     log.exception("history write failed")
             log.info("command done: stt %d ms | llm %d ms | total %d ms | %s -> %r", res.ms, info.get("ms", 0),
                      total_ms, exe or "?", text[:120])
-            self._job_ov(rid, "hidden")
+            if info.get("calc") == "declined":      # typed from the model's memory: say so, there is no card
+                self._job_ov(rid, "info", pycalc.TYPED_NOT_CALCULATED)
+            else:
+                self._job_ov(rid, "hidden")
         except ModelUnloaded:
             log.info("command dropped: speech model unloaded (game mode)")
             self._job_ov(rid, "hidden")
@@ -823,6 +849,10 @@ class LocalFlowApp:
             return {"state": "found", "name": server.name, "host": server.host}
         return {"state": "none" if state == "none" else "looking"}
 
+    def _status_cb(self, rid):
+        """Pill status callback for a command / question job (calculator and web search texts)."""
+        return lambda text: self._job_ov(rid, "processing", text)
+
     def _answer_question(self, rid, instruction: str, target, dur: float, stt_ms: int, t_rel: float) -> None:
         """Command mode question: answer it in the overlay card (exactly when it is a time span / arithmetic,
         otherwise via the LLM, with a web search first when command_mode.web_search is on and the question needs
@@ -835,6 +865,7 @@ class LocalFlowApp:
         selection = ""
         web = None
         ans = None if force else ask.quick_answer(q, datetime.now())
+        quick = bool(ans)       # worked out exactly, no model
         info = {"ms": 0, "llm": False}
         if not ans:
             if ask.references_text(q):          # about the selected text: never searched
@@ -842,11 +873,11 @@ class LocalFlowApp:
                 log.info("command: question selection %s", f"{len(selection)} chars" if selection else "none")
             elif force is not False and self._web_on():
                 web = webanswer.WebQuestion(cfg, self.cleaner, self._web_searcher(), forced=force is True,
-                                            on_status=lambda text: self._job_ov(rid, "processing", text))
+                                            on_status=self._status_cb(rid))
             if web is not None:
-                ans, info = self.cleaner.answer(q, selection, exe, web=web)
+                ans, info = self.cleaner.answer(q, selection, exe, web=web, on_status=self._status_cb(rid))
             else:
-                ans, info = self.cleaner.answer(q, selection, exe)
+                ans, info = self.cleaner.answer(q, selection, exe, on_status=self._status_cb(rid))
             if not ans:
                 why = info.get("reason") or "no answer"
                 return self._command_failed(why, instruction, exe, title, dur, toast=f"Couldn't answer: {why}", rid=rid)
@@ -858,8 +889,7 @@ class LocalFlowApp:
             note = f"  [answer, web: {web.provider or 'search'}" + (f" '{server}' on Tailscale]" if server else "]")
             if web.domains:
                 note += f"  [sources: {', '.join(web.domains)}]"
-        if info.get("python"):
-            note += "  [python]"
+        note += _calc_note(info, exact=quick)
         try:
             self.history.record_stats(kind="command")
         except Exception:
@@ -881,7 +911,9 @@ class LocalFlowApp:
             duration_ms = max(duration_ms, int(spoken_s * 1000) + 2000)
         self._answer_until = time.monotonic() + duration_ms / 1000.0     # before the gate is released (finally)
         label = webanswer.answer_label(ANSWER_LABEL, web.domains, ans) if web is not None and web.searched else ""
-        if label and label != ANSWER_LABEL:     # searched: the pill above the card names the sites it came from
+        if not label or label == ANSWER_LABEL:  # searched: the pill above the card names the sites it came from
+            label = _calc_label(info, exact=quick)
+        if label and label != ANSWER_LABEL:
             self.overlay.show_answer(question, ans, duration_ms, label)
         else:
             self.overlay.show_answer(question, ans, duration_ms)    # shown even with ui.overlay off, like errors

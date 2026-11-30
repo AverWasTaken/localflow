@@ -2,6 +2,28 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Calculator status on the pill: "Writing code…" while the local AI writes the script, "Running code…" if the script
+  takes longer than 0.3 s, and "Fixing code…" when the first script failed and a fixed one is written.
+- The pill above the answer card says "Answer · Calculated" for a result computed by a script or worked out exactly,
+  and "Answer · Not calculated" when the calculator was tried but the AI answered from its own knowledge. History
+  entries get `[local calc]` and `[no calc]` next to the existing `[python]`. A failed calculation now says
+  "Couldn't answer: calculation failed".
+
+### Fixed
+
+- The calculator now also takes questions like "how many minutes is 3.5 hours", "what percent of 80 is 18", and
+  standard deviation, variance, mode and range over a spoken list of numbers. They used to get a plain AI answer.
+- Math questions without a leading question word ("if I split 147 dollars four ways how much does each person pay",
+  "I ran 5 km in 27 minutes, what was my pace per mile") are answered in the card with the calculator instead of
+  the AI typing a guessed number at the cursor.
+- A calculator script that uses a number from LocalFlow's own examples instead of the one you said ("a dozen eggs
+  at 30 cents each" came back as $25.20) is rejected and written again. `convert()` also knows kilobits, megabits
+  and gigabits.
+
 ## [1.7.0] - 2026-11-30
 
 ### Added

@@ -479,10 +479,10 @@ class CommandVsNewerRecording(tuc.AppBase):
     def newer_during(self, method):
         a = self.app
 
-        def side(*x):
+        def side(*x, **k):
             a._rec_id += 1                                  # another recording started while the LLM worked
             a._recording = True
-            return method(*x)
+            return method(*x, **k)
         a.cleaner.command.side_effect = side
         self.toasts = []
         a.bridge.toast.connect(lambda s, t: self.toasts.append((s, t)))
@@ -495,13 +495,14 @@ class CommandVsNewerRecording(tuc.AppBase):
         return a.overlay.calls[n:]
 
     def test_success_does_not_hide_the_new_pill(self):
-        self.assertEqual(self.newer_during(lambda *x: ("Dear team, hello.", {"llm": True, "ms": 7, "reason": ""})), [])
+        self.assertEqual(self.newer_during(lambda *x, **k: ("Dear team, hello.", {"llm": True, "ms": 7, "reason": ""})),
+                         [])
         self.assertEqual(len(self.inserted), 1)
         self.assertEqual(self.toasts, [])
         self.assertGateIdle()
 
     def test_failure_is_queued(self):
-        calls = self.newer_during(lambda *x: ("", {"llm": False, "ms": 0, "reason": "AI model not ready"}))
+        calls = self.newer_during(lambda *x, **k: ("", {"llm": False, "ms": 0, "reason": "AI model not ready"}))
         self.assertEqual(calls, [])
         self.assertEqual(self.toasts, [("error", "Command failed: AI model not ready")])
         self.assertGateIdle()
