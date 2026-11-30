@@ -2,6 +2,17 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.6] - 2026-11-30
+
+### Changed
+
+- Web search answers are shorter. The answer card now gives only the fact you asked for, in 25 words or fewer, instead
+  of repeating everything the search results mention (30-day averages, percentage changes, other amounts, which site
+  said what). "What is $15 in IDR" now answers with the converted amount and the rate, not a paragraph about
+  exchange-rate history.
+- Questions that ask to convert or calculate an amount get the result for that exact amount, worked out from the rate
+  in the search results.
+
 ## [1.7.5] - 2026-11-30
 
 ### Changed
