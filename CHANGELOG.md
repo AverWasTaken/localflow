@@ -2,6 +2,23 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.4] - 2026-11-30
+
+### Fixed
+
+- Dictations longer than about 30 seconds no longer lose large chunks of speech (often most of the second half) when
+  transcribed in one pass. This affected dictations with Settings > **Transcribe while talking** off, recordings that
+  fell back to one pass (for example if the speech model was still loading when you started), and long command-mode
+  instructions up to 60 seconds. With **Transcribe while talking** on, pieces stay under about 22 seconds and were
+  not affected. The speech model (Whisper) works through audio 30 seconds at a time, and LocalFlow previously asked it
+  for text only without timestamps, so when it stopped early at a pause (often 15 to 20 seconds in), the rest of that
+  stretch was skipped with no warning. Recordings over 20 seconds now use timestamps and full 30-second windows so
+  Whisper picks up where it stopped, restoring the missing speech on 32 to 94 s test recordings; recordings of 20
+  seconds or less are unchanged (same speed as before).
+- Long one-pass dictations can take a little longer to transcribe: a few hundred milliseconds on a GPU, about 1 to 3 s
+  on the CPU model. Each long clip now also writes a log line with its duration, segment count and word count (no
+  dictated text) to help diagnose future reports.
+
 ## [1.7.2] - 2026-11-30
 
 ### Fixed
