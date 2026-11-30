@@ -128,14 +128,15 @@ class OverlayAnswerCard(unittest.TestCase):
         self.finish()
         self.assertEqual((ov._mode, ov._text), ("answer", O.ANSWER_LABEL))      # default: plain "Answer"
         plain = ov._pw
-        label = "Answer · wikipedia.org, britannica.com"
+        # a short label: the offscreen test platform has no Segoe UI and its fallback glyphs are about twice as wide,
+        # so two long site names would hit MAX_PILL_W there (see the elide test below); on a real PC they fit
+        label = "Answer · nfl.com"
         ov._apply_answer(Q, A, 5000, label)
         self.finish()
         self.assertEqual((ov._mode, ov._text), ("answer", label))
-        from PySide6.QtGui import QFontInfo
         tw = ov._target_width("answer", label)
-        why = (f"pw={ov._pw} plain={plain} target={tw} textw={ov._text_width(label)} wanim={ov._wanim.state()} "
-               f"font={QFontInfo(ov._font).family()!r} elided={ov._elided(label, tw - 34 - 16)!r}")
+        why = f"pw={ov._pw} plain={plain} target={tw} textw={ov._text_width(label)}"
+        self.assertLess(tw, O.MAX_PILL_W, why)
         self.assertGreater(ov._pw, plain, why)
         self.assertLessEqual(ov._pw, O.MAX_PILL_W, why)
         self.assertAlmostEqual(ov._pw, tw, delta=0.6, msg=why)                  # the pill grew to fit the label
