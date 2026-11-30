@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 import requests
 
-from . import ask, keepwords, modeldl, pycalc, styles, textproc
+from . import ask, keepwords, learn, modeldl, pycalc, styles, textproc
 from .paths import PROJECT_DIR, DATA_DIR, MODELS_DIR
 
 log = logging.getLogger(__name__)
@@ -286,6 +286,12 @@ Cleaning rules:
 7. Keep the transcript's language. If the transcript is already clean and needs no list formatting (rule 6), return it unchanged.
 8. A line "[style: NAME]" before the transcript selects a writing style and the line "[style rules: ...]" below it describes that style. Follow the style rules for capitalization, punctuation, tone and wording on top of rules 1-7; they override rule 3 only as far as they say so. A style NEVER permits adding content the speaker did not say (no greetings, sign-offs, names, facts). A line "[previous text: ...]" shows text that was already written just before this transcript: use it only for continuity (tone, capitalization, list numbering, a sentence that continues) and NEVER repeat it or include it in your output. A line "[vocabulary: ...]" lists preferred spellings of names/terms; use them when the transcript clearly refers to them."""
 
+# appended to SYSTEM_PROMPT only while learned corrections exist (full prompt mode), so the prompt the LocalFlow models
+# were trained on is unchanged otherwise
+CORRECTIONS_RULE = ('\n9. A line "[corrections: ...]" lists fixes the user made to earlier dictations, as "written -> '
+                    'wanted". When the transcript contains a left-hand form and the right-hand form fits the context, '
+                    'write the right-hand form.')
+
 FEWSHOT: list[tuple[str, str]] = [
     ("um so like I was thinking we should uh meet at 3 actually no make it 4 tomorrow",
      "I was thinking we should meet at 4 tomorrow."),
@@ -353,15 +359,21 @@ def wrap(text: str, header: str) -> str:
     return f"{header or ''}<transcript>{text}</transcript>"
 
 
-def build_messages(raw: str, sd: dict, vocab: list[str], context: str = "", mode: str = "full") -> list[dict]:
+def build_messages(raw: str, sd: dict, vocab: list[str], context: str = "", mode: str = "full",
+                   corrections: Optional[list[tuple[str, str]]] = None) -> list[dict]:
     """Chat messages for cleaning ``raw`` in style ``sd`` (a styles.get_style() dict).
 
     mode "full": system prompt + built-in few-shot pairs (+ the [previous text] example when ``context`` is set)
     + the style's examples + the request. mode "compact" (for models fine-tuned on the task): system prompt + the
     style's examples only when the user wrote them (``sd["custom_examples"]``) + the request; the request turn is
-    the same in both modes ([style]/[style rules], [previous text], [vocabulary] headers)."""
-    msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+    the same in both modes ([style]/[style rules], [previous text], [vocabulary] headers).
+
+    ``corrections``: (from, to) pairs learned from the user's edits (learn.py). Full mode adds CORRECTIONS_RULE and a
+    "[corrections: a -> b; ...]" line; compact mode (no rule for it in training) only adds the right-hand words to
+    the [vocabulary] line, after the user's own words."""
     compact = mode == "compact"
+    corrections = [(str(f), str(t)) for f, t in corrections or []]
+    msgs = [{"role": "system", "content": SYSTEM_PROMPT + (CORRECTIONS_RULE if corrections and not compact else "")}]
     if not compact:
         for u, a in FEWSHOT:
             msgs.append({"role": "user", "content": wrap(u, "")})
@@ -379,8 +391,17 @@ def build_messages(raw: str, sd: dict, vocab: list[str], context: str = "", mode
     header = head
     if context:
         header += f"[previous text: {_flat_keep_lines(context)}]\n"
+    if compact and corrections:
+        vocab = list(vocab)
+        seen = {v.casefold() for v in vocab}
+        for _f, t in corrections:
+            if t.casefold() not in seen:
+                seen.add(t.casefold())
+                vocab.append(t)
     if vocab:
         header += f"[vocabulary: {', '.join(vocab[:40])}]\n"
+    if corrections and not compact:
+        header += f"[corrections: {'; '.join(f'{f} -> {t}' for f, t in corrections)}]\n"
     msgs.append({"role": "user", "content": wrap(raw, header)})
     return msgs
 
@@ -926,7 +947,8 @@ class Cleaner:
     _wrap = staticmethod(wrap)
 
     def _messages(self, raw: str, sd: dict, vocab: list[str], context: str = "") -> list[dict]:
-        return build_messages(raw, sd, vocab, context, mode=self._prompt_mode())
+        return build_messages(raw, sd, vocab, context, mode=self._prompt_mode(),
+                              corrections=learn.prompt_pairs(self.cfg))
 
     def cleanup_request(self, raw: str, sd: dict, vocab: list[str], context: str = "") -> tuple[dict, float]:
         """(chat completion body, timeout in seconds) for cleaning ``raw``; what _llm() sends."""
@@ -1046,8 +1068,10 @@ class Cleaner:
         try:
             if not self.cfg.get("cleanup.keep_words", True) or sd.get("name") not in keepwords.STYLES:
                 return out, ""
+            # learned corrections count as dictionary words: allowed where they look / sound like what was said
             fixed, reverts = keepwords.repair(
-                raw, out, vocab, self.cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS) or {},
+                raw, out, list(vocab) + learn.learned_words(self.cfg),
+                self.cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS) or {},
                 sd.get("word_map") or {}, self._settings_text(sd),
                 sound_alike=bool(self.cfg.get("cleanup.keep_words_sound_alike", True)))
             if not reverts or fixed == out:

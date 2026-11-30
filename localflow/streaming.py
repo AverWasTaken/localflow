@@ -26,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import styles, textproc
+from . import learn, styles, textproc
 from .audioutil import normalize, peak_window_rms
 
 log = logging.getLogger(__name__)
@@ -207,6 +207,7 @@ class StreamSession:
 
         dic = cfg.get("dictionary", {}) or {}
         self.words = [str(w) for w in dic.get("words", []) if str(w).strip()]   # a hand-edited number must not crash
+        self.hotwords = learn.hotwords(cfg, self.words)     # + words learned from the user's edits
         self.repl = dic.get("replacements", {}) or {}
         self.sd = styles.get_style(cfg, ctx.style)
         self.paragraphs = bool(self.sd.get("paragraphs", False)) and self.para_pause_ms > 0
@@ -444,7 +445,7 @@ class StreamSession:
                 audio = self._buf[a:b].copy()
         text, ms = "", 0
         if len(audio) >= int(0.25 * SR) and peak_window_rms(audio) >= self.silence_rms:
-            res = self.stt.transcribe(normalize(audio), hotwords=self.words, initial_prompt=self._prompt() or None)
+            res = self.stt.transcribe(normalize(audio), hotwords=self.hotwords, initial_prompt=self._prompt() or None)
             text, ms = res.text.strip(), res.ms
         text = textproc.apply_replacements(text, self.repl)
         self._stt_total += ms

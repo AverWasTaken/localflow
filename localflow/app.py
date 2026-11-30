@@ -23,6 +23,7 @@ from .config import Config
 from .gamemode import GameWatcher
 from .gate import ForegroundGate
 from .history import History
+from .learn import EditLearner
 from .hotkey import HotkeyManager
 from .inserter import (capture_selection, focus_window, foreground_hwnd, insert_text, is_external_target,
                        set_clipboard_text, wait_modifiers_released)
@@ -147,7 +148,8 @@ class Bridge(QObject):
 
 
 class LocalFlowApp:
-    def __init__(self, qapp: QApplication, real_output_mute: bool = False, real_tts: bool = False):
+    def __init__(self, qapp: QApplication, real_output_mute: bool = False, real_tts: bool = False,
+                 real_learn: bool = False):
         self.qapp = qapp
         self.cfg = Config()
         self.history = History(max_entries=int(self.cfg.get("history.max_entries", 5000)),
@@ -239,6 +241,9 @@ class LocalFlowApp:
         # spoken command-mode answers (separate GPU process); inert unless the real entry point asks for it
         self.tts = TtsManager(self.cfg, blocked=lambda: self.game_active or not self.cfg.get("enabled", True),
                               inert=not real_tts, wav_out=os.environ.get("LOCALFLOW_TTS_WAV_OUT", ""))
+        # learning from the user's fixes after a dictation (learn.py); inert unless the real entry point asks for it,
+        # so tests never read real text boxes
+        self.learner = EditLearner(self.cfg, inert=not real_learn)
 
     # ------------------------------------------------------------------ Tab autocomplete
     def _make_autocomplete(self) -> Optional[Autocomplete]:
@@ -406,6 +411,7 @@ class LocalFlowApp:
         # silence a spoken answer first (and drop answers of older recordings still on their way); the mic
         # pre-roll would hold the voice if it was audible just now
         skip_preroll = self.tts.recording_started(rid)
+        self.learner.cancel()           # finish watching the last dictation before anything new is pasted
         self._fg_begin(rid)             # before anything else: background jobs yield the GPU from now on
         # checked after _fg_begin (gate busy): the update sets the flag and then checks update_blocker(), so
         # either it sees this dictation and waits, or this sees the flag and stops
@@ -651,6 +657,8 @@ class LocalFlowApp:
                     self._rid_toast(rid, "info", fieldprobe.COPIED_TOAST)
                 else:
                     self._job_ov(rid, "hidden")
+                    if r.get("text"):       # pasted / typed into a text box: watch it for the user's fixes
+                        self.learner.watch(r["text"], foreground_hwnd(), ctx[0], ctx[1])
             elif r["status"] == "discard":
                 log.info("discarded: %s", r["reason"])
                 self._job_ov(rid, "hidden")
@@ -1994,6 +2002,10 @@ class LocalFlowApp:
         except Exception:
             log.exception("tts shutdown failed")
         try:
+            self.learner.stop()
+        except Exception:
+            log.exception("edit learner stop failed")
+        try:
             self.watcher.stop()
             if getattr(self, "autocomplete", None) is not None:
                 self.autocomplete.stop()
@@ -2069,5 +2081,6 @@ def run() -> int:
     # the real entry point is the only place that may mute real speakers (never under LOCALFLOW_TEST_WAV)
     # spoken answers: off under the test-WAV hook unless the test asks for WAV output (LOCALFLOW_TTS_WAV_OUT)
     app = LocalFlowApp(qapp, real_output_mute=not os.environ.get("LOCALFLOW_TEST_WAV"),
-                       real_tts=not os.environ.get("LOCALFLOW_TEST_WAV") or bool(os.environ.get("LOCALFLOW_TTS_WAV_OUT")))
+                       real_tts=not os.environ.get("LOCALFLOW_TEST_WAV") or bool(os.environ.get("LOCALFLOW_TTS_WAV_OUT")),
+                       real_learn=not os.environ.get("LOCALFLOW_TEST_WAV"))
     return app.run()

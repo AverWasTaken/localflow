@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import styles, textproc
+from . import learn, styles, textproc
 from .audioutil import normalize, peak_window_rms   # noqa: F401  (re-exported for older callers/tests)
 from .cleanup import Cleaner
 from .history import History
@@ -78,7 +78,7 @@ class Pipeline:
             text = textproc.apply_replacements(text, dic.get("replacements", {}))
         else:
             audio = normalize(audio)
-            res = self.stt.transcribe(audio, hotwords=words)
+            res = self.stt.transcribe(audio, hotwords=learn.hotwords(cfg, words))
             r["stt_ms"] = r["stt_total_ms"] = res.ms
             if not res.text:
                 r.update(status="discard", reason=res.dropped or "empty transcript")
