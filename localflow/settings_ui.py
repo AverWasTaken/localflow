@@ -13,7 +13,7 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                               QPlainTextEdit, QSlider, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
+                               QPlainTextEdit, QStackedWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from . import __version__
@@ -28,6 +28,7 @@ from .theme import (ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT_TEXT, BG, BORDE
                     apply_theme, enable_dark_titlebar, label as _label, repolish, style_window)
 from .palette import CONTROL_W  # noqa: E402
 from .theme import KeyChip  # noqa: E402
+from .theme import FocusWheelSlider, FocusWheelSpin, NoWheelCombo  # noqa: E402
 from .theme import btn as _btn, confirm as _theme_confirm, page as _page  # noqa: E402
 from .icons import icon as _icon, mark_pixmap, muted_icon, nav_icon  # noqa: E402
 from .uifmt import (RETENTION_CHOICES, command_combo_error, fmt_chord, handsfree_key_name,  # noqa: E402
@@ -36,8 +37,8 @@ from .uifmt import (RETENTION_CHOICES, command_combo_error, fmt_chord, handsfree
 
 def _combo(width: int = CONTROL_W) -> QComboBox:
     """Settings dropdown. ``width`` 0 = stretch (full-width stacked rows). Long entries get the full text as a
-    tooltip, since the box elides them."""
-    c = QComboBox()
+    tooltip, since the box elides them. The mouse wheel never changes it (it scrolls the page)."""
+    c = NoWheelCombo()
     if width:
         c.setFixedWidth(width)
     c.setMaxVisibleItems(14)
@@ -88,25 +89,9 @@ MODELS = [("large-v3-turbo", "large-v3-turbo  (recommended)"),
           ("tiny.en", "tiny.en  (English, fastest)")]
 
 
-class _NoWheelCombo(QComboBox):
-    """Combo inside a scrolling table: the mouse wheel scrolls the table instead of changing the value."""
-
-    def wheelEvent(self, e):
-        e.ignore()
-
-
-class _FocusWheelSpin(QSpinBox):
-    """Spin box that only takes the mouse wheel once clicked into, so scrolling the page can't change it."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.StrongFocus)
-
-    def wheelEvent(self, e):
-        if self.hasFocus():
-            super().wheelEvent(e)
-        else:
-            e.ignore()
+# wheel-safe controls live in theme.py (shared with transcripts_ui); older names kept
+_NoWheelCombo = NoWheelCombo
+_FocusWheelSpin = FocusWheelSpin
 
 
 REASONING_SPIN_MIN, REASONING_SPIN_MAX, REASONING_SPIN_DEFAULT = 32, 4096, 256
@@ -504,7 +489,7 @@ class SettingsWindow(QWidget):
                   "slower. Applies to the selected model; it reloads.", box)
         self.reason_sw.toggled.connect(self._reasoning_toggled)
         self.reason_spin.editingFinished.connect(self._reasoning_budget_edited)
-        self.minwords_spin = QSpinBox()
+        self.minwords_spin = FocusWheelSpin()
         self.minwords_spin.setRange(0, 50)
         self.minwords_spin.setFixedWidth(90)
         c.add_row("Minimum words", "Utterances shorter than this skip the AI and are inserted as heard.",
@@ -593,7 +578,7 @@ class SettingsWindow(QWidget):
         vl = QHBoxLayout(vol)
         vl.setContentsMargins(0, 0, 0, 0)
         vl.setSpacing(10)
-        self.vol_slider = QSlider(Qt.Horizontal)
+        self.vol_slider = FocusWheelSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setFixedWidth(CONTROL_W - 50)
         self.vol_label = QLabel("25%")

@@ -2,7 +2,7 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.6.0] - 2026-11-29
 
 ### Added
 
@@ -24,6 +24,12 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 
 - README: the privacy text now says what can leave the PC (the update check, and the questions you ask when web
   search is on) instead of saying nothing ever does.
+
+### Fixed
+
+- Scrolling the LocalFlow window with the mouse wheel no longer changes a setting when the cursor passes over a
+  dropdown, number box or slider (for example the microphone in Settings). The page scrolls instead. Closed
+  dropdowns never change from the wheel; a number box or slider takes the wheel only after you click into it.
 
 ## [1.5.0] - 2026-11-29
 
@@ -173,6 +179,7 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 - Initial public release: push-to-talk dictation with faster-whisper and local LLM cleanup, per-app writing styles,
   streaming transcription, dictionary and snippets.
 
+[1.6.0]: https://github.com/AverWasTaken/localflow/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AverWasTaken/localflow/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AverWasTaken/localflow/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AverWasTaken/localflow/compare/v1.2.0...v1.3.0

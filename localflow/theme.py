@@ -9,8 +9,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPen
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QScrollArea, QStyleFactory, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
+                               QPushButton, QScrollArea, QSlider, QSpinBox, QStyleFactory, QVBoxLayout, QWidget)
 
 from .palette import (ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT_SOFT, ACCENT_TEXT, BG, BORDER, BORDER_STRONG,
                       CONTROL_H, DANGER, DANGER_FILL, DANGER_FILL_HOVER, OTHERS, RADIUS_L, RADIUS_M, RADIUS_S, REC,
@@ -439,6 +439,49 @@ class KeyChip(QCheckBox):
 
     def hitButton(self, pos):
         return self.rect().contains(pos)
+
+
+# Wheel-safe controls. The LocalFlow windows are scroll pages full of dropdowns, spin boxes and sliders; a plain one
+# grabs the mouse wheel as the cursor passes over it while the page scrolls, and its value changes. These ignore
+# the wheel (event.ignore(), so the scroll area under them scrolls instead) and never take focus from it.
+class NoWheelCombo(QComboBox):
+    """Dropdown that never changes from the mouse wheel while closed: the wheel scrolls the page or table under it.
+    The open list is its own popup widget and still scrolls."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.StrongFocus)     # QComboBox default is WheelFocus
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class FocusWheelSpin(QSpinBox):
+    """Spin box that only takes the mouse wheel once clicked into, so scrolling the page can't change it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.StrongFocus)     # QAbstractSpinBox default is WheelFocus
+
+    def wheelEvent(self, e):
+        if self.hasFocus():
+            super().wheelEvent(e)
+        else:
+            e.ignore()
+
+
+class FocusWheelSlider(QSlider):
+    """Slider that only takes the mouse wheel once clicked into, so scrolling the page can't change it."""
+
+    def __init__(self, orientation=Qt.Horizontal, parent=None):
+        super().__init__(orientation, parent)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, e):
+        if self.hasFocus():
+            super().wheelEvent(e)
+        else:
+            e.ignore()
 
 
 class Card(QFrame):
