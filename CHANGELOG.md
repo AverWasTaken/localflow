@@ -2,6 +2,14 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- Scrolling the LocalFlow window with the mouse wheel no longer changes a setting when the cursor passes over a
+  dropdown, number box or slider (for example the microphone in Settings). The page scrolls instead. Closed
+  dropdowns never change from the wheel; a number box or slider takes the wheel only after you click into it.
+
 ## [1.5.0] - 2026-11-29
 
 ### Changed

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProgressBar,
                                QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout,
                                QWidget)
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 from .history_ui import confirm, flash_copied
 from .palette import OTHERS, REC, SURFACE2, TEXT, TEXT2, TEXT3, YOU
 from .icons import muted_icon
-from .theme import btn, label, repolish
+from .theme import NoWheelCombo, btn, label, repolish
 from .uifmt import (ACTIVE, PRESET_LABELS, RESUMABLE, fmt_duration, fmt_elapsed, fmt_when, fmt_when_short,
                     level_unit, parse_turns, preset_label, status_text)
 
@@ -342,7 +342,7 @@ class TranscriptsPage(QWidget):
         self.rec_hint = label("Your mic is saved as You, this PC's sound as Others.", role="faint")
         lay.addWidget(self.rec_hint)
         lay.addStretch(1)
-        self.style_combo = QComboBox()
+        self.style_combo = NoWheelCombo()
         self.style_combo.setFixedWidth(180)
         self.style_combo.setToolTip("Style for audio files. Raw keeps the words as heard; a style runs AI cleanup "
                                     "on the text.")
