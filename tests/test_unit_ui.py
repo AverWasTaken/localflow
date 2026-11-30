@@ -300,6 +300,8 @@ class Window(unittest.TestCase):
         devs ={"inputs": ["Mic A"], "outputs": ["Phones B"], "default_input": "Mic A", "default_output": "Phones B"}
         cfg, w = self.make(get_devices=lambda: devs)
         w.reload()
+        from test_unit_window_open import wait_devices
+        wait_devices(w)                 # the device pickers fill from a background scan
         for k, cb in w.cmd_boxes.items():
             cb.setChecked(k in ("ctrl", "shift"))
         w.meet_mic_combo.setCurrentIndex(w.meet_mic_combo.findData("Mic A"))

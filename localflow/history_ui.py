@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import tempfile
+import time
+from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -16,6 +18,8 @@ from .theme import ICON_GAP, confirm as _theme_confirm
 from .uifmt import fmt_when as _fmt_ts  # noqa: F401  (kept for older imports)
 
 MAX_ENTRIES = 200
+FIRST_PAGE = 15         # entries built right away when the list loads; the rest follow in small batches
+BATCH_MS = 20           # GUI time per batch, so the window paints and scrolls while the rest are built
 
 
 def _nice_app(app: str) -> str:
@@ -48,6 +52,36 @@ def flash_copied(btn: QPushButton, label: str) -> None:
             btn.setText(label)
         btn.setToolTip(str(btn.property("baseTip") or ""))
     QTimer.singleShot(1100, btn, restore)   # cancelled if the button is deleted
+
+
+class _WrapLabel(QLabel):
+    """Word-wrapped label that remembers its height for each width.
+
+    Qt asks every wrapped label in the list for its height on each layout pass (a new entry, a resize, the scroll
+    bar showing up), and plain QLabel measures its text again every time: with 200 entries that made one pass take
+    about 250 ms. History text never changes after the entry is built, so the answer can be kept."""
+
+    def __init__(self, text: str = ""):
+        super().__init__(text)
+        self._hfw: dict = {}
+        self.setWordWrap(True)
+
+    def heightForWidth(self, w: int) -> int:
+        h = self._hfw.get(w)
+        if h is None:
+            if len(self._hfw) > 16:
+                self._hfw.clear()
+            h = self._hfw[w] = super().heightForWidth(w)
+        return h
+
+    def setText(self, text: str) -> None:
+        self._hfw.clear()
+        super().setText(text)
+
+    def changeEvent(self, e) -> None:
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.ContentsRectChange):
+            self._hfw.clear()
+        super().changeEvent(e)
 
 
 class _Entry(QFrame):
@@ -95,9 +129,8 @@ class _Entry(QFrame):
         head.addWidget(self.del_btn)
         lay.addLayout(head)
 
-        main = QLabel(cleaned or raw or "(empty)")
+        main = _WrapLabel(cleaned or raw or "(empty)")
         main.setObjectName("entryText")
-        main.setWordWrap(True)
         main.setTextInteractionFlags(Qt.TextSelectableByMouse)
         main.setCursor(Qt.IBeamCursor)
         main.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # wrap instead of widening the page
@@ -105,9 +138,8 @@ class _Entry(QFrame):
         lay.addWidget(main)
 
         if raw and raw != cleaned:
-            r = QLabel(raw)
+            r = _WrapLabel(raw)
             r.setObjectName("entryRaw")
-            r.setWordWrap(True)
             r.setTextInteractionFlags(Qt.TextSelectableByMouse)
             r.setToolTip("What the speech model heard, before cleanup")
             r.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -193,6 +225,22 @@ class HistoryList(QWidget):
         self.scroll.setWidget(self.inner)
         outer.addWidget(self.scroll, 1)
 
+        # Building all 200 entries at once froze the window for a second or more when it opened, so only the
+        # first page is built in refresh() and the rest are added a few at a time from the event loop.
+        self._pending: deque = deque()      # (layout index, key, row) still to build, in list order
+        self._batch = QTimer(self)
+        self._batch.setSingleShot(True)
+        self._batch.setInterval(0)
+        self._batch.timeout.connect(self._add_batch)
+        self._restore = None                # scroll position to get back to while rows are still arriving
+        self._restore_end = QTimer(self)
+        self._restore_end.setSingleShot(True)
+        self._restore_end.setInterval(80)
+        self._restore_end.timeout.connect(self._end_restore)
+        sb = self.scroll.verticalScrollBar()
+        sb.rangeChanged.connect(self._apply_restore)
+        sb.actionTriggered.connect(self._drop_restore)      # the user scrolled: leave the position alone
+
         self.empty = QLabel("")
         self.empty.setObjectName("emptyState")
         self.empty.setAlignment(Qt.AlignCenter)
@@ -224,23 +272,20 @@ class HistoryList(QWidget):
         except Exception:
             rows = []
         sig = (q, tuple((r["id"], r.get("cleaned"), r.get("raw")) for r in rows))
-        if sig == self._sig and not force:
+        if sig == self._sig:        # same rows in the same order: the list already shows (or is adding) them
             return
-        changed = sig != self._sig
         self._sig = sig
         sb = self.scroll.verticalScrollBar()
-        pos = sb.value()
+        pos = self._restore if self._restore is not None else sb.value()
+        self._batch.stop()
+        self._restore_end.stop()
+        self._pending.clear()
         self.inner.setUpdatesEnabled(False)
         try:
             while self.vbox.count():            # detach everything (entries are cached and reused by key)
                 it = self.vbox.takeAt(0)
                 del it
-            keys = []
-            for r in rows:
-                key = (r["id"], r.get("cleaned"), r.get("raw"))
-                keys.append(key)
-                if key not in self._cards:
-                    self._cards[key] = _Entry(r, self._delete)
+            keys = [(r["id"], r.get("cleaned"), r.get("raw")) for r in rows]
             live = set(keys)
             for key in [k for k in self._cards if k not in live]:
                 w = self._cards.pop(key)
@@ -256,8 +301,13 @@ class HistoryList(QWidget):
                 self.empty.show()
             else:
                 self.empty.hide()
-                for key in keys:
-                    self.vbox.addWidget(self._cards[key])
+                # Cached entries go back in place now (cheap); new ones are built now only on the first page.
+                # A deferred entry later goes in at its own index: everything before it is in the layout by then.
+                for i, (key, r) in enumerate(zip(keys, rows)):
+                    if key in self._cards or i < FIRST_PAGE:
+                        self.vbox.addWidget(self._card(key, r))
+                    else:
+                        self._pending.append((i, key, r))
             self.vbox.addStretch(1)
         finally:
             self.inner.setUpdatesEnabled(True)
@@ -268,9 +318,52 @@ class HistoryList(QWidget):
         else:
             self.count_label.setText(f"{n}{plus} {'entry' if n == 1 else 'entries'}")
         self.btn_clear.setEnabled(self.history is not None and bool(rows or q))
-        QTimer.singleShot(0, lambda: sb.setValue(pos))
-        if changed:
-            self.changed.emit()
+        self._restore = pos if pos > 0 else None    # re-applied as the rows below come in (rangeChanged)
+        if self._pending:
+            self._batch.start()
+        else:
+            self._restore_end.start()
+        self.changed.emit()
+
+    def _card(self, key, row: dict) -> _Entry:
+        w = self._cards.get(key)
+        if w is None:
+            w = self._cards[key] = _Entry(row, self._delete)
+        return w
+
+    def _add_batch(self) -> None:
+        """Build the next deferred entries, for about BATCH_MS, then let the event loop paint and take input."""
+        deadline = time.perf_counter() + BATCH_MS / 1000
+        while self._pending:
+            i, key, row = self._pending.popleft()
+            w = self._card(key, row)
+            self.vbox.insertWidget(i, w)
+            if self.inner.isVisible():
+                w.show()                # style and lay it out now, inside the time budget (Qt would queue it)
+            else:
+                w.ensurePolished()
+            if time.perf_counter() >= deadline:
+                break
+        if self._pending:
+            self._batch.start()
+        else:
+            self._restore_end.start()
+
+    def loading(self) -> bool:
+        """True while entries are still being added in the background."""
+        return bool(self._pending)
+
+    def _apply_restore(self, *_a) -> None:
+        if self._restore is not None:
+            sb = self.scroll.verticalScrollBar()
+            sb.setValue(min(self._restore, sb.maximum()))
+
+    def _drop_restore(self, *_a) -> None:
+        self._restore = None
+
+    def _end_restore(self) -> None:
+        self._apply_restore()
+        self._restore = None
 
     def _delete(self, entry_id: int) -> None:
         if not confirm(self, "Delete entry", "Delete this dictation from history?", "Delete"):

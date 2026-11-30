@@ -6,10 +6,12 @@ import copy
 import os
 import re
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -33,6 +35,11 @@ from .theme import btn as _btn, confirm as _theme_confirm, page as _page  # noqa
 from .icons import icon as _icon, mark_pixmap, muted_icon, nav_icon  # noqa: E402
 from .uifmt import (RETENTION_CHOICES, command_combo_error, fmt_chord, handsfree_key_name,  # noqa: E402
                     parse_mods)
+
+
+class _DeviceRelay(QObject):
+    """Device scan thread -> UI thread: (microphone names, Windows default mic, recorder.list_devices() dict)."""
+    ready = Signal(object)
 
 
 def _combo(width: int = CONTROL_W) -> QComboBox:
@@ -218,6 +225,10 @@ class SettingsWindow(QWidget):
                 from .recorder import list_devices
                 return list_devices()
         self._get_devices = get_devices
+        self._devices = None            # last device scan (mics, default mic, devices dict); None = none finished yet
+        self._dev_scan: threading.Thread | None = None
+        self._dev_relay = _DeviceRelay(self)
+        self._dev_relay.ready.connect(self._on_devices)
         self.setWindowTitle("LocalFlow")
         self.resize(1100, 740)
         self.setMinimumSize(900, 600)
@@ -322,6 +333,10 @@ class SettingsWindow(QWidget):
         self._saved_timer.timeout.connect(lambda: self.saved_label.setText(""))
         self.show_page("home")
         self.reload()
+        # The first showEvent normally reloads again; when it follows right after this (the window was built to be
+        # shown) and nothing changed, that second pass (Styles table, another device scan) is skipped.
+        self._loaded_at: float | None = time.monotonic()
+        self._loaded_cfg = copy.deepcopy(self.config.data)
 
     # ----- navigation -----
     def _nav_changed(self, row: int) -> None:
@@ -1267,31 +1282,11 @@ class SettingsWindow(QWidget):
             elif lbl.objectName() == "rowDesc":
                 lbl.setText(desc)
 
-        # microphones
-        self.mic_combo.clear()
-        try:
-            default_mic = (self._get_default_mic() if self._get_default_mic else "") or ""
-        except Exception:
-            default_mic = ""
-        match = cfg.get("mic.match", "") or ""
-        auto_label = f"Auto (Windows default: {default_mic or 'none found'})"
-        if match:
-            auto_label = f"Auto (match '{match}', else Windows default: {default_mic or 'none found'})"
-        self.mic_combo.addItem(auto_label, "")
-        try:
-            mics = [m for m in (self._get_mics() or []) if m]
-        except Exception:
-            mics = []
-        seen = set()
-        for m in mics:
-            if m not in seen:
-                seen.add(m)
-                self.mic_combo.addItem(m, m)
-        dev = cfg.get("mic.device", "") or ""
-        if dev:
-            _set_combo_data(self.mic_combo, dev, f"{dev} (not connected)")
-        else:
-            self.mic_combo.setCurrentIndex(0)
+        # microphones and speakers: filled from the last scan now, refilled when a fresh one finishes
+        self._fill_devices({"mic": cfg.get("mic.device", "") or "", "meet_mic": cfg.get("meetings.mic", "") or "",
+                            "meet_out": cfg.get("meetings.output_device", "") or "",
+                            "tts_out": cfg.get("command_mode.tts_device", "") or ""})
+        self._scan_devices()
 
         _set_combo_data(self.lang_combo, cfg.get("stt.language", "en"))
         _set_combo_data(self.model_combo, cfg.get("stt.model", "large-v3-turbo"))
@@ -1461,40 +1456,6 @@ class SettingsWindow(QWidget):
         self.paste_key.setText(fmt_chord(cfg.get("paste_last.hotkey", "alt+shift+z")) or "-")
         self._validate_cmd()
 
-        devs = {}
-        if self._get_devices is not None:
-            try:
-                devs = self._get_devices() or {}
-            except Exception:
-                devs = {}
-        self.meet_mic_combo.clear()
-        self.meet_mic_combo.addItem("Same as dictation", "")
-        for n in devs.get("inputs", []) or []:
-            self.meet_mic_combo.addItem(n, n)
-        m = cfg.get("meetings.mic", "") or ""
-        if m:
-            _set_combo_data(self.meet_mic_combo, m, f"{m} (not connected)")
-        else:
-            self.meet_mic_combo.setCurrentIndex(0)
-        self.meet_out_combo.clear()
-        d_out = devs.get("default_output") or ""
-        self.meet_out_combo.addItem(f"Windows default ({d_out})" if d_out else "Windows default output", "")
-        for n in devs.get("outputs", []) or []:
-            self.meet_out_combo.addItem(n, n)
-        o = cfg.get("meetings.output_device", "") or ""
-        if o:
-            _set_combo_data(self.meet_out_combo, o, f"{o} (not connected)")
-        else:
-            self.meet_out_combo.setCurrentIndex(0)
-        self.tts_out_combo.clear()
-        self.tts_out_combo.addItem(f"Windows default ({d_out})" if d_out else "Windows default output", "")
-        for n in devs.get("outputs", []) or []:
-            self.tts_out_combo.addItem(n, n)
-        o = cfg.get("command_mode.tts_device", "") or ""
-        if o:
-            _set_combo_data(self.tts_out_combo, o, f"{o} (not connected)")
-        else:
-            self.tts_out_combo.setCurrentIndex(0)
         names = transcript_style_names(cfg)
         for combo, key in ((self.meet_style_combo, "meetings.style"), (self.file_style_combo, "transcripts.file_style")):
             combo.clear()
@@ -1699,6 +1660,71 @@ class SettingsWindow(QWidget):
         self.search_status.setVisible(bool(text))
         self._refresh_speech_status()
 
+    # ----- device pickers -----
+    def _fill_devices(self, want: dict) -> None:
+        """Fill the four device pickers from the last scan and select ``want`` ("mic", "meet_mic", "meet_out",
+        "tts_out" -> device name, "" = the default entry). Until the first scan is done a saved device is shown by
+        its plain name; after that, one that is missing reads "(not connected)"."""
+        known = self._devices is not None
+        mics, default_mic, devs = self._devices if known else ([], "", {})
+
+        def put(combo: QComboBox, first: str, names, cur: str) -> None:
+            combo.clear()
+            combo.addItem(first, "")
+            seen = set()
+            for n in names or []:
+                if n and n not in seen:
+                    seen.add(n)
+                    combo.addItem(n, n)
+            if cur:
+                _set_combo_data(combo, cur, f"{cur} (not connected)" if known else cur)
+            else:
+                combo.setCurrentIndex(0)
+
+        match = self.config.get("mic.match", "") or ""
+        win = f"Windows default: {default_mic or 'none found'}" if known else "Windows default"
+        put(self.mic_combo, f"Auto (match '{match}', else {win})" if match else f"Auto ({win})", mics,
+            want.get("mic", ""))
+        put(self.meet_mic_combo, "Same as dictation", devs.get("inputs"), want.get("meet_mic", ""))
+        d_out = devs.get("default_output") or ""
+        out_first = f"Windows default ({d_out})" if d_out else "Windows default output"
+        put(self.meet_out_combo, out_first, devs.get("outputs"), want.get("meet_out", ""))
+        put(self.tts_out_combo, out_first, devs.get("outputs"), want.get("tts_out", ""))
+
+    def _device_picks(self) -> dict:
+        return {"mic": self.mic_combo.currentData() or "", "meet_mic": self.meet_mic_combo.currentData() or "",
+                "meet_out": self.meet_out_combo.currentData() or "", "tts_out": self.tts_out_combo.currentData() or ""}
+
+    def _scan_devices(self) -> None:
+        """List microphones and speakers on a background thread. PortAudio takes a few hundred ms on Windows and
+        this ran on every open, freezing the window; the pickers now refill when the scan is done."""
+        if self._dev_scan is not None and self._dev_scan.is_alive():
+            return              # one is running; its result is on the way
+        get_mics, get_default, get_devices = self._get_mics, self._get_default_mic, self._get_devices
+        relay = self._dev_relay
+
+        def safe(fn, empty):
+            if fn is None:
+                return empty
+            try:
+                return fn() or empty
+            except Exception:
+                return empty
+
+        def work():
+            res = ([str(m) for m in safe(get_mics, []) if m], str(safe(get_default, "")), safe(get_devices, {}))
+            try:
+                relay.ready.emit(res)
+            except RuntimeError:
+                pass            # the window is gone
+        self._dev_scan = threading.Thread(target=work, name="settings-devices", daemon=True)
+        self._dev_scan.start()
+
+    def _on_devices(self, res) -> None:
+        picks = self._device_picks()        # keep what is selected now (the saved values, or a pick just made)
+        self._devices = res
+        self._fill_devices(picks)
+
     def _refresh_speech_status(self) -> None:
         text = speech_status_text(getattr(self.app, "stt", None) if self.app is not None else None)
         self.speech_status.setText(text)
@@ -1714,13 +1740,23 @@ class SettingsWindow(QWidget):
             enable_dark_titlebar(self)
             self._built_dark_titlebar = True
         if not e.spontaneous():
-            self.reload()
+            if not self._fresh_from_init():
+                self.reload()
+            self._loaded_at = None
         super().showEvent(e)
         self._refresh_search_status()
         if self.app is not None:
             self._search_status_timer.start()
         if not e.spontaneous():
             QTimer.singleShot(0, self.setFocus)
+
+    FRESH_S = 2.0       # a first show this soon after the constructor, with the config unchanged, skips reload()
+
+    def _fresh_from_init(self) -> bool:
+        """True when the constructor's reload() is still current: first show, soon after, config unchanged. A window
+        built ahead of time (app prebuild) is shown much later, so it reloads like any other open."""
+        return (self._loaded_at is not None and time.monotonic() - self._loaded_at < self.FRESH_S
+                and self.config.data == self._loaded_cfg)
 
     def closeEvent(self, e):
         e.ignore()
