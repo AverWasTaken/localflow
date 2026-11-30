@@ -2,7 +2,7 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.7.7] - 2026-11-30
 
 ### Fixed
 
