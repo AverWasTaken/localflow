@@ -9,7 +9,7 @@ first and the second half of the clip by time. A second half far below the first
 
     python scripts/long_dictation_coverage.py make --librispeech <LibriSpeech/test-clean> --out <clips dir>
     python scripts/long_dictation_coverage.py run --clips <clips dir> [--model large-v3-turbo --device cuda
-        --compute float16] [--modes single stream] [--speed 1.0] [--only 32 38] [--json out.json]
+        --compute float16] [--modes single stream] [--speed 1.0] [--only 32 38] [--words LocalFlow] [--json out.json]
 
 Nothing is typed or pasted; no LLM server is started.
 """
@@ -159,6 +159,8 @@ def run(a) -> None:
     cfg = Config(path=Path(tempfile.mkdtemp()) / "cfg.json")
     cfg.set("cleanup.enabled", False, save=False)
     cfg.set("history.enabled", False, save=False)
+    if a.words:
+        cfg.set("dictionary.words", list(a.words), save=False)     # sent to Whisper as hotwords
     stt = Transcriber(cfg)
     extra = {"cpu_threads": a.cpu_threads} if a.device == "cpu" else {}
     stt.load(strict=True, device=a.device, compute=a.compute, name=a.model, **extra)
@@ -221,6 +223,7 @@ def main() -> None:
     r.add_argument("--speed", type=float, default=1.0, help="streaming feed speed (1.0 = real time)")
     r.add_argument("--only", type=float, nargs="*", help="clip lengths to run (e.g. 32 38)")
     r.add_argument("--variant", choices=["natural", "dense"])
+    r.add_argument("--words", nargs="*", help="dictionary words (Whisper hotwords)")
     r.add_argument("--json", default="")
     r.add_argument("--show-text", action="store_true")
     r.add_argument("-v", "--verbose", action="store_true")

@@ -123,23 +123,41 @@ class WhisperDecodeTests(unittest.TestCase):
     def test_long_dictation_decodes_full_30s_windows(self):
         # Short padded windows throw timestamps off (the decoder loops through every temperature), so a long
         # clip must pad to 30 s while its segments are generated, and the flag must not leak to the next call.
+        try:
+            import faster_whisper.transcribe as ft
+        except ImportError:
+            self.skipTest("faster-whisper is not installed")
         from localflow import stt as stt_mod
+        Transcriber._patch_dynamic_padding()
+        window = np.zeros((80, 500), dtype=np.float32)     # a 5 s window: padded to 10 s, or 30 s for long clips
         seen = []
 
         def fake_transcribe(audio, **kwargs):
-            seen.append(("call", getattr(stt_mod._pad, "full", False)))
+            seen.append(("call", ft.pad_or_trim(window).shape[-1]))
 
             def gen():
-                seen.append(("decode", getattr(stt_mod._pad, "full", False)))
+                seen.append(("decode", ft.pad_or_trim(window).shape[-1]))
                 yield SimpleNamespace(text="Words.", start=0.0, end=1.0, avg_logprob=-0.1, no_speech_prob=0.01)
             return gen(), SimpleNamespace(language="en", duration_after_vad=1.0)
 
         self.transcriber.model.transcribe.side_effect = fake_transcribe
-        for seconds, full in ((5, False), (38, True), (5, False)):
+        for seconds, frames in ((5, 1000), (38, 3000), (5, 1000)):
             seen.clear()
             self.transcriber.transcribe(np.zeros(16000 * seconds, dtype=np.float32))
-            self.assertEqual(seen, [("call", full), ("decode", full)])
+            self.assertEqual(seen, [("call", frames), ("decode", frames)])
             self.assertFalse(getattr(stt_mod._pad, "full", False))
+
+        def failing_transcribe(audio, **kwargs):
+            def gen():
+                raise RuntimeError("decode failed")
+                yield
+            return gen(), SimpleNamespace(language="en", duration_after_vad=1.0)
+
+        self.transcriber.model.transcribe.side_effect = failing_transcribe
+        with self.assertRaises(RuntimeError):
+            self.transcriber.transcribe(np.zeros(16000 * 38, dtype=np.float32))
+        self.assertFalse(getattr(stt_mod._pad, "full", False))
+        self.assertEqual(ft.pad_or_trim(window).shape[-1], 1000)
 
     def test_long_dictation_joins_all_timestamped_segments(self):
         self.set_segments("First part of a long dictation.", "Middle part.", "And the end of it.",
