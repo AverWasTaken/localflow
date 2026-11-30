@@ -191,7 +191,7 @@ class WhisperDownload(unittest.TestCase):
 
     def run_dl(self, popen, cancel=None, cached=(False, True)):
         with mock.patch.object(sttmodels, "whisper_cached", side_effect=list(cached)):
-            sttmodels.download_whisper("large-v3-turbo", progress=self.prog.append if hasattr(self, "prog") else None,
+            sttmodels.download_whisper("large-v3-turbo", progress=(lambda d, t: self.prog.append((d, t))) if hasattr(self, "prog") else None,
                                        cancel=cancel, manifest=self.man, hub=self.hub, popen=popen, poll_s=0.01)
 
     def test_already_cached_starts_nothing_and_records_nothing(self):
