@@ -1296,9 +1296,13 @@ class Cleaner:
             info["ms"] = int((time.perf_counter() - t0) * 1000)
 
     def answer(self, question: str, selection: str = "", app_name: str = "",
-               now: Optional[datetime.datetime] = None) -> tuple[str, dict]:
+               now: Optional[datetime.datetime] = None, web=None) -> tuple[str, dict]:
         """Command mode question: a short answer for the overlay card (never inserted). Same contract as command():
-        (text, info), text "" on ANY failure with info["reason"] saying why. Never raises."""
+        (text, info), text "" on ANY failure with info["reason"] saying why. Never raises.
+
+        ``web`` (webanswer.WebQuestion, command_mode.web_search on): after the calculator found nothing (a forced
+        search skips it), it may supply an answer request carrying web <sources>; when it doesn't (no search needed,
+        or any search failure) the normal answer from memory is sent, within what is left of the time budget."""
         info = {"llm": False, "ms": 0, "reason": "", "finish": ""}
         t0 = time.perf_counter()
         s = self.server
@@ -1307,14 +1311,20 @@ class Cleaner:
             if not self._await_server(info):
                 return "", info
             proc = s.proc
-            if self.wants_calc(question, selection):
+            if not (web is not None and web.forced) and self.wants_calc(question, selection):
                 out = self._calc(question, info)
                 if out is not None:
                     return " ".join(ln.strip() for ln in out.splitlines() if ln.strip()), info   # one line for the card
-            body, timeout, why = self.answer_request(question, selection, app_name, now)
+            body = None
+            if web is not None:
+                body, timeout = web.request(question, info, now)    # never raises; None = answer from memory
             if body is None:
-                info["reason"] = why
-                return "", info
+                body, timeout, why = self.answer_request(question, selection, app_name, now)
+                if body is None:
+                    info["reason"] = why
+                    return "", info
+                if web is not None:
+                    timeout = web.cap(timeout)
             r = self.http.post(s.base_url + "/v1/chat/completions", json=body, timeout=timeout)
             r.raise_for_status()
             choice = r.json()["choices"][0]
@@ -1325,6 +1335,8 @@ class Cleaner:
                 info["reason"] = "answer too long (cut off)"
                 return "", info
             out = ask.tidy_answer(raw_out)
+            if web is not None:
+                out = web.tidy(out)
             if not out:
                 info["reason"] = "empty answer"
                 return "", info

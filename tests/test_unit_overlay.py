@@ -122,6 +122,48 @@ class OverlayAnswerCard(unittest.TestCase):
             if rect is not None and alpha > 0.02:
                 self.assertLessEqual(ov._pill_y() + O.PILL_H, rect.top() + 0.5, f"overlap at {ms} ms (out)")
 
+    def test_answer_label_names_the_sources(self):
+        ov, O = self.ov, self.O
+        ov._apply_answer(Q, A, 5000)
+        self.finish()
+        self.assertEqual((ov._mode, ov._text), ("answer", O.ANSWER_LABEL))      # default: plain "Answer"
+        plain = ov._pw
+        # a short label: the offscreen test platform has no Segoe UI and its fallback glyphs are about twice as wide,
+        # so two long site names would hit MAX_PILL_W there (see the elide test below); on a real PC they fit
+        label = "Answer · nfl.com"
+        ov._apply_answer(Q, A, 5000, label)
+        self.finish()
+        self.assertEqual((ov._mode, ov._text), ("answer", label))
+        tw = ov._target_width("answer", label)
+        why = f"pw={ov._pw} plain={plain} target={tw} textw={ov._text_width(label)}"
+        self.assertLess(tw, O.MAX_PILL_W, why)
+        self.assertGreater(ov._pw, plain, why)
+        self.assertLessEqual(ov._pw, O.MAX_PILL_W, why)
+        self.assertAlmostEqual(ov._pw, tw, delta=0.6, msg=why)                  # the pill grew to fit the label
+        self.assertEqual(ov._elided(label, ov._pw - 34 - 16), label, why)       # it fits: not cut
+        self.assertIsNotNone(ov._card)                                          # the card itself is unchanged
+        self.assertFalse(ov.grab().toImage().isNull())
+
+    def test_long_answer_label_is_elided_at_the_pill_width(self):
+        ov, O = self.ov, self.O
+        label = "Answer · " + ", ".join(f"a-very-long-site-name-{i}.example.org" for i in range(6))
+        ov._apply_answer(Q, A, 5000, label)
+        self.finish()
+        self.assertEqual(ov._pw, O.MAX_PILL_W)
+        shown = ov._elided(label, ov._pw - 34 - 16)
+        self.assertTrue(shown.endswith("…"))
+        self.assertTrue(shown.startswith("Answer · a-very-long"))
+        ov._apply_answer(Q, A, 5000, "   ")                                     # blank label: the default
+        self.finish()
+        self.assertEqual(ov._text, O.ANSWER_LABEL)
+
+    def test_show_answer_passes_the_label(self):
+        ov = self.ov
+        ov.show_answer(Q, A, 4200, "Answer · nfl.com")
+        self.qapp.processEvents()
+        self.finish()
+        self.assertEqual(ov._text, "Answer · nfl.com")
+
     def test_show_answer_is_thread_safe(self):
         ov = self.ov
         t = threading.Thread(target=ov.show_answer, args=(Q, A, 4200))

@@ -148,6 +148,46 @@ class Window(unittest.TestCase):
         self.assertTrue(w.ask_sw.isChecked())
         self.assertTrue(w.ask_sw.isEnabled())
 
+    def test_web_search_rows(self):
+        from PySide6.QtWidgets import QLabel
+        cfg, w = self.make()
+        w.reload()
+        texts = [lb.text() for lb in w.findChildren(QLabel)]
+        for t in ("Search the web for questions", "Your question is sent to a search service and the top two result pages are opened. "
+                  "Questions about selected text never search.",
+                  "SearXNG address (optional)"):
+            self.assertIn(t, texts)
+        self.assertFalse(w.web_sw.isChecked())                      # off by default
+        self.assertTrue(w.web_sw.isEnabled())
+        self.assertEqual(w.searxng_edit.placeholderText(), "http://host:8888")
+        self.assertFalse(w.searxng_edit.isEnabled())                # only while the switch is on
+        w.web_sw.setChecked(True)
+        self.assertTrue(w.searxng_edit.isEnabled())
+        w.searxng_edit.setText("  http://10.0.0.2:8888  ")
+        # changed in config.json after the page loaded: keys the page doesn't own are never written back (issue #6)
+        cfg.set("command_mode.search_pages", 4, save=False)
+        cfg.set("command_mode.search_timeout_s", 9.0, save=False)
+        self.assertTrue(w.save())
+        self.assertTrue(cfg.get("command_mode.web_search"))
+        self.assertEqual(cfg.get("command_mode.searxng_url"), "http://10.0.0.2:8888")
+        self.assertEqual(cfg.get("command_mode.search_pages"), 4)
+        self.assertEqual(cfg.get("command_mode.search_timeout_s"), 9.0)
+        self.assertEqual(cfg.get("command_mode.search_page_chars"), 1500)
+        w.ask_sw.setChecked(False)                                  # web search is for the answer card
+        self.assertFalse(w.web_sw.isEnabled())
+        self.assertFalse(w.searxng_edit.isEnabled())
+        w.ask_sw.setChecked(True)
+        w.web_sw.setChecked(False)
+        self.assertFalse(w.searxng_edit.isEnabled())
+        self.assertTrue(w.save())
+        self.assertFalse(cfg.get("command_mode.web_search"))
+        self.assertEqual(cfg.get("command_mode.searxng_url"), "http://10.0.0.2:8888")   # kept for next time
+        cfg.set("command_mode.web_search", True, save=False)
+        w.reload()
+        self.assertTrue(w.web_sw.isChecked())
+        self.assertTrue(w.searxng_edit.isEnabled())
+        self.assertEqual(w.searxng_edit.text(), "http://10.0.0.2:8888")
+
     def test_handsfree_lock_switch(self):
         from PySide6.QtWidgets import QLabel
         cfg, w = self.make()

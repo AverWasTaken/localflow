@@ -362,6 +362,14 @@ class SettingsWindow(QWidget):
         c.add_row("Calculate with Python", "For conversions and maths, like \"convert one foot to inches\" or "
                   "\"15% tip on 84 dollars\", the AI writes a small Python script and LocalFlow runs it, so the "
                   "number is computed exactly instead of guessed.", self.calc_sw)
+        self.web_sw = Switch()
+        c.add_row("Search the web for questions", "Your question is sent to a search service and the top two "
+                  "result pages are opened. Questions about selected text never search.", self.web_sw)
+        self.searxng_edit = QLineEdit()
+        self.searxng_edit.setPlaceholderText("http://host:8888")
+        self.searxng_edit.setFixedWidth(CONTROL_W)
+        c.add_row("SearXNG address (optional)", "Your own SearXNG server, tried first. Without one, LocalFlow uses "
+                  "DuckDuckGo, Bing and Wikipedia.", self.searxng_edit)
         self.speak_sw = Switch()
         c.add_row("Speak answers", "Reads the answer card out loud. It stops as soon as you start a new recording "
                   "(tap the dictation keys to silence it). Uses about 2.6 GB of graphics memory while LocalFlow "
@@ -417,6 +425,7 @@ class SettingsWindow(QWidget):
         self.cmd_sw.toggled.connect(lambda _v: self._validate_cmd())
         self.ask_sw.toggled.connect(lambda _v: self._validate_cmd())
         self.speak_sw.toggled.connect(lambda _v: self._validate_cmd())
+        self.web_sw.toggled.connect(lambda _v: self._validate_cmd())
 
         # --- speech recognition
         c = Card("Speech recognition")
@@ -1330,6 +1339,8 @@ class SettingsWindow(QWidget):
             # an invalid combo with command mode off is not saved (the stored one stays)
             "command_mode": {"enabled": cmd_on, "answer_questions": self.ask_sw.isChecked(),
                              "run_python": self.calc_sw.isChecked(),
+                             "web_search": self.web_sw.isChecked(),
+                             "searxng_url": self.searxng_edit.text().strip(),
                              "speak_answers": self.speak_sw.isChecked(),
                              "tts_voice": self.voice_combo.currentData() or "Ryan",
                              "tts_device": self.tts_out_combo.currentData() or "",
@@ -1356,6 +1367,8 @@ class SettingsWindow(QWidget):
         self.calc_sw.setEnabled(on)
         speak = on and self.ask_sw.isChecked()
         self.speak_sw.setEnabled(speak)
+        self.web_sw.setEnabled(speak)                   # web search is for questions (the answer card)
+        self.searxng_edit.setEnabled(speak and self.web_sw.isChecked())
         self.voice_combo.setEnabled(speak and self.speak_sw.isChecked())
         self.tts_out_combo.setEnabled(speak and self.speak_sw.isChecked())
         self.cmd_error.setText(err)
@@ -1370,6 +1383,8 @@ class SettingsWindow(QWidget):
         self.ask_sw.setChecked(bool(cfg.get("command_mode.answer_questions", True)))
         self.calc_sw.setChecked(bool(cfg.get("command_mode.run_python", True)))
         self.speak_sw.setChecked(bool(cfg.get("command_mode.speak_answers", True)))
+        self.web_sw.setChecked(bool(cfg.get("command_mode.web_search", False)))
+        self.searxng_edit.setText(str(cfg.get("command_mode.searxng_url", "") or ""))
         v = str(cfg.get("command_mode.tts_voice", "Ryan") or "Ryan")
         i = next((k for k in range(self.voice_combo.count())
                   if str(self.voice_combo.itemData(k)).lower() == v.lower()), 0)

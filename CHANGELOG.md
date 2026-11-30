@@ -2,7 +2,28 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.6.0] - 2026-11-29
+
+### Added
+
+- Web search for command-mode questions, off by default: Settings > General > Command mode > "Search the web for
+  questions" (`command_mode.web_search`). When a question needs current facts, the local AI searches first and
+  answers only from the results; the pill says "Searching the web…" and "Reading results…" meanwhile. For a searched
+  answer the pill above the card names the sites it came from ("Answer · wikipedia.org, nfl.com"), and the history
+  entry is marked `[answer, web: <provider>]` with the sites used. Your own SearXNG instance
+  ("SearXNG address (optional)", `command_mode.searxng_url`) is tried first, with its direct answers and infoboxes
+  ahead of the results; without one, or when it fails, DuckDuckGo, Bing and Wikipedia are used (keyless), and
+  weather questions go to wttr.in. Start a question with "search", "look up" or "google" to force a search, or "no
+  web" to skip it. Questions about selected text never search. Only the question is sent; result pages are only
+  read from public addresses. Any search failure answers from the AI's own knowledge as before, and the whole
+  question stays within `command_mode.timeout_s` (`search_timeout_s`, default 6 s; slow pages are skipped). New
+  `command_mode` keys: `web_search`, `searxng_url`, `search_pages`, `search_page_chars`, `search_timeout_s`; an
+  existing config.json gets them on the next start, with your other values kept.
+
+### Changed
+
+- README: the privacy text now says what can leave the PC (the update check, and the questions you ask when web
+  search is on) instead of saying nothing ever does.
 
 ### Fixed
 
@@ -158,6 +179,7 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 - Initial public release: push-to-talk dictation with faster-whisper and local LLM cleanup, per-app writing styles,
   streaming transcription, dictionary and snippets.
 
+[1.6.0]: https://github.com/AverWasTaken/localflow/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AverWasTaken/localflow/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AverWasTaken/localflow/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/AverWasTaken/localflow/compare/v1.2.0...v1.3.0
