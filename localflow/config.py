@@ -130,7 +130,9 @@ DEFAULTS: dict[str, Any] = {
     "stt": {
         "model": "large-v3-turbo",   # or small.en / base.en / a local path
         "device": "cuda",
-        "compute_type": "float16",
+        # "auto": int8_float16 on an NVIDIA card with under 10 GB (stt.SMALL_GPU_MIB), float16 otherwise and when the
+        # card's memory cannot be read. int8_float16 needs about 1 GB less GPU memory, same accuracy, slightly slower.
+        "compute_type": "auto",
         "language": "en",            # "auto" to detect
         "beam_size": 1,
         "cpu_fallback_model": "small.en",
@@ -140,7 +142,7 @@ DEFAULTS: dict[str, Any] = {
     "cleanup": {
         "enabled": True,
         "min_words": 4,              # skip the LLM for utterances shorter than this
-        "model_path": "models/LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf",   # downloaded on first start (modeldl.py)
+        "model_path": "models/LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf",   # downloaded on first start (modeldl.py)
         "server_exe": "bin/llama/llama-server.exe",
         "port": 8765,
         "gpu_layers": 99,
@@ -379,9 +381,20 @@ def _migrate_model_defaults(data: dict) -> bool:
     return changed
 
 
+def _migrate_compute_auto(data: dict) -> bool:
+    """stt.compute_type "float16" was the default written into every config.json, so it cannot be told apart from a
+    choice: it becomes "auto" once (float16 on 10 GB+ cards, int8_float16 below). Setting float16 again afterwards
+    sticks (the marker is recorded). Any other value stays."""
+    stt = data.get("stt")
+    if isinstance(stt, dict) and stt.get("compute_type") == "float16":
+        stt["compute_type"] = "auto"
+        return True
+    return False
+
+
 MIGRATIONS = {"email_style_v1": _migrate_email_style, "casual_format_v1": _migrate_casual_format,
               "casual_format_v2": _migrate_casual_code, "model_defaults_v1": _migrate_model_defaults,
-              "grammar_v1": _migrate_grammar}
+              "grammar_v1": _migrate_grammar, "compute_auto_v1": _migrate_compute_auto}
 
 
 def apply_migrations(data: dict) -> bool:

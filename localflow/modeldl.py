@@ -39,16 +39,26 @@ class ModelInfo:
     url: str
     size: int       # bytes
     sha256: str     # lowercase hex
+    listed: bool = True     # offered as "(download, ...)" in the model pickers when it is not in models/ yet
+    note: str = ""          # extra words for that picker entry
 
 
-def _release_asset(name: str, size: int, sha256: str) -> ModelInfo:
-    return ModelInfo(name, f"{RELEASE_BASE_URL}/{MODEL_RELEASE_TAG}/{name}", size, sha256)
+def _release_asset(name: str, size: int, sha256: str, listed: bool = True, note: str = "") -> ModelInfo:
+    return ModelInfo(name, f"{RELEASE_BASE_URL}/{MODEL_RELEASE_TAG}/{name}", size, sha256, listed, note)
 
 
-DEFAULT_MODEL = "LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf"
+# Same fine-tune (r1, epoch 3) at two quantizations, both assets of the MODEL_RELEASE_TAG release. Q6_K is the default
+# since 1.7.5: it scored the same on the author's benchmark (494 vs 495 of 639 checks), needs about 400 MiB less GPU
+# memory and is about 9% faster. Q8_0 was the default from 1.2.0 to 1.7.4: installs that have it keep using it (the
+# pickers offer the Q6_K download); it is not offered for download any more, older versions still fetch it.
+DEFAULT_MODEL = "LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf"
+PREVIOUS_DEFAULT = "LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf"
 REGISTRY: dict[str, ModelInfo] = {
-    DEFAULT_MODEL: _release_asset(DEFAULT_MODEL, 1846237728,
-                                  "d7581422f333d2aef23118966a14c6f9363f2e6c6316d39b79c8535efc070e16"),
+    DEFAULT_MODEL: _release_asset(DEFAULT_MODEL, 1427637536,
+                                  "556e26342e0fea2ee3ca7e123c366cab7a7d829b1f997271125568cd644da8d7",
+                                  note="less GPU memory"),
+    PREVIOUS_DEFAULT: _release_asset(PREVIOUS_DEFAULT, 1846237728,
+                                     "d7581422f333d2aef23118966a14c6f9363f2e6c6316d39b79c8535efc070e16", listed=False),
 }
 
 
@@ -67,6 +77,12 @@ def lookup(filename: str) -> Optional[ModelInfo]:
         if name.lower() == low:
             return info
     return None
+
+
+def picker_label(info: ModelInfo) -> str:
+    """Model picker entry for a registry model that is not in models/ yet: '<name> (download, 1.3 GB, <note>)'."""
+    extra = f", {info.note}" if info.note else ""
+    return f"{Path(info.name).stem} (download, {gb(info.size)} GB{extra})"
 
 
 def gb(n: float) -> str:

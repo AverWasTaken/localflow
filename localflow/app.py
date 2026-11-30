@@ -139,6 +139,9 @@ class Bridge(QObject):
     ask_partial = Signal(object, str)               # handle, answer text so far
     ask_status = Signal(object, str)                # handle, status message ("Waiting for the AI model", ...)
     ask_done = Signal(object, object, str)          # handle, saved ai_results row (dict) or None, error ("" = ok)
+    # cleanup model switch that waited for its download (select_cleanup_model)
+    model_ready = Signal(str, str)                  # downloaded file name, cleanup.model_path in use before
+    offer_delete = Signal(str)                      # previous model path: ask whether to delete its file
 
 
 class LocalFlowApp:
@@ -160,6 +163,11 @@ class LocalFlowApp:
         self.cleaner = Cleaner(self.cfg)
         self.downloads = modeldl.ModelDownloader()     # the default cleanup model is fetched on first start
         self._dl_pct = -1
+        # a model picked while its file is still missing is downloaded first (select_cleanup_model): the file being
+        # fetched and the cleanup.model_path in use when it started; the config changes only once the file is verified
+        self._switch_to = ""
+        self._switch_from = ""
+        self._offer_delete = ""         # previous model path, offered for deletion once the new model has loaded
         self.pipeline = Pipeline(self.cfg, self.stt, self.cleaner, self.history, self._insert_dictation)
         self.hotkey = HotkeyManager(
             os.environ.get("LOCALFLOW_TEST_HOTKEY") or self.cfg.get("hotkey", "ctrl+alt"),
@@ -1521,6 +1529,9 @@ class LocalFlowApp:
         say = self.bridge.toast.emit if background else self._ov
         name = model_display_name(self.cfg.get("cleanup.model_path", ""))
         with self._gpu_lock:
+            # a finished switch (_finish_switch) offers to delete the old file once this load works; taken here, before
+            # the early returns, so a load deferred to game mode's end or skipped (AI cleanup off) asks nothing
+            old, self._offer_delete = getattr(self, "_offer_delete", ""), ""
             if self._shutdown.is_set():     # quitting: never (re)start llama-server after cleaner.shutdown()
                 return
             if self.game_active:
@@ -1541,6 +1552,8 @@ class LocalFlowApp:
             log.info("cleanup model %s ready in %.1fs", name, time.perf_counter() - t0)
             self._set_status(f"Ready - cleanup model: {name}", "ready")
             say("info", f"Cleanup model: {name}")
+            if old and not same_model(old, self.cfg.get("cleanup.model_path", "")):
+                self.bridge.offer_delete.emit(old)
         else:
             why = self.cleaner.server.failed or "timed out"
             log.error("cleanup model %s failed to load: %s", name, why)
@@ -1589,10 +1602,22 @@ class LocalFlowApp:
     def _configured(self, name: str) -> bool:
         return same_model(self.cfg.get("cleanup.model_path", ""), f"models/{name}")
 
+    def _switching(self, name: str) -> bool:
+        """``name`` is downloading for a switch that keeps the current model until it is verified."""
+        to = getattr(self, "_switch_to", "")
+        return bool(to) and to.lower() == str(name or "").lower()
+
+    @staticmethod
+    def _model_file_present(path: str) -> bool:
+        try:
+            return bool(path) and resolve_path(path).is_file()
+        except OSError:
+            return False
+
     def _on_download_progress(self, name: str, done: int, total: int) -> None:
         """Download thread: tray tooltip / status (bridge.status is a queued signal), at most once per percent."""
         pct = int(done * 100 / total) if total else 0
-        if pct == self._dl_pct or not self._configured(name):
+        if pct == self._dl_pct or not (self._configured(name) or self._switching(name)):
             return
         self._dl_pct = pct
         self._set_status(self._download_text(name, done, total), "ready")
@@ -1602,6 +1627,16 @@ class LocalFlowApp:
         if self._shutdown.is_set():
             return
         disp = model_display_name(name)
+        if self._switching(name):       # the current model kept serving; switch only to a verified file
+            old = self._switch_from
+            self._switch_to = ""
+            if ok:
+                self.bridge.model_ready.emit(name, old)
+                return
+            self.bridge.toast.emit("error", f"{disp} download failed - still using {model_display_name(old)} "
+                                            "(see log)")
+            self._refresh_ready_status()
+            return
         if not ok:
             using = "keeping the current model" if self.cleaner.server.ready else "using basic cleanup"
             self.bridge.toast.emit("error", f"Cleanup model download failed - {using} (see log)")
@@ -1671,6 +1706,8 @@ class LocalFlowApp:
         self.bridge.toast.connect(self._notify)
         self.bridge.tr_done.connect(self._on_tr_done)
         self.bridge.meeting_state.connect(self._on_meeting_state)
+        self.bridge.model_ready.connect(self._finish_switch)
+        self.bridge.offer_delete.connect(self._ask_delete_old_model, Qt.QueuedConnection)    # after the load returns
 
     def _on_status(self, text: str, icon: str) -> None:
         self._status_text, self._status_icon = text, icon
@@ -1752,16 +1789,108 @@ class LocalFlowApp:
         a.triggered.connect(lambda: os.startfile(str(MODELS_DIR)))
 
     def select_cleanup_model(self, filename: str) -> None:
+        """Tray / Settings pick. A downloadable model (modeldl.REGISTRY) whose file is not in models/ yet, picked while
+        AI cleanup is on and the current model's file is there, is downloaded first: the current model stays in use
+        (also across a restart: the config is not changed yet) until the new file is verified, then the config
+        switches to it and, once it has loaded, the old file is offered for deletion. Anything else switches now."""
         path = f"models/{filename}"
-        if same_model(self.cfg.get("cleanup.model_path", ""), path):
+        cur = self.cfg.get("cleanup.model_path", "")
+        if same_model(cur, path):
+            self._switch_to = ""
             self._ensure_cleanup_model()    # picked again after a failed download: try once more
             return
+        info = self._missing_download(path)
+        if info is not None and self.cfg.get("cleanup.enabled", True) and self._model_file_present(cur):
+            if not self.downloads.active(info.name):
+                self._dl_pct = -1
+            self._switch_to, self._switch_from = info.name, cur
+            disp, using = model_display_name(info.name), model_display_name(cur)
+            if self.downloads.start(info.name, self._on_download_progress, self._on_download_done):
+                log.info("cleanup model %s: downloading it before switching from %s", info.name, using)
+                self.bridge.toast.emit("info", f"Downloading {disp} ({modeldl.gb(info.size)} GB) - still using "
+                                               f"{using}")
+                self._set_status(self._download_text(info.name, 0, info.size), "ready")
+            elif self.downloads.active(info.name):
+                self.bridge.toast.emit("info", f"{disp} is already downloading")
+            else:                           # downloader refuses new work (the app is quitting)
+                self._switch_to = ""
+            self._refresh_settings_model()
+            return
+        self._switch_to = ""
         self.cfg.set("cleanup.model_path", path)    # saved + _on_config_change restarts the server
+        self._refresh_settings_model()
+
+    def _refresh_settings_model(self) -> None:
         if self.settings_win is not None:
             try:
                 self.settings_win.refresh_cleanup_model()
             except Exception:
                 log.exception("settings window refresh failed")
+
+    def _finish_switch(self, name: str, old: str) -> None:
+        """Qt main thread: the model a switch waited for is downloaded and verified - switch the config to it unless
+        the user picked another model meanwhile. Loading it offers to delete ``old`` (a known LocalFlow file only)."""
+        new = f"models/{name}"
+        if not same_model(self.cfg.get("cleanup.model_path", ""), old) or not self._model_file_present(new):
+            self.bridge.toast.emit("info", f"{model_display_name(name)} downloaded - pick it under Cleanup model")
+            return
+        info = modeldl.lookup(os.path.basename(str(old or "")))
+        self._offer_delete = old if info is not None and same_model(old, f"models/{info.name}") else ""
+        log.info("cleanup model %s downloaded and verified - switching from %s", name, old)
+        try:
+            # _on_config_change loads it on its cfg-apply thread (the old model serves until then); that load takes
+            # _offer_delete
+            self.cfg.set("cleanup.model_path", new)
+        except Exception:
+            self._offer_delete = ""
+            raise
+        self._refresh_settings_model()
+
+    def _ask_delete_old_model(self, old: str) -> None:
+        """Qt main thread, after a switch loaded: offer to delete the previous model's file (never the one in use)."""
+        try:
+            p = resolve_path(old)
+            if same_model(old, self.cfg.get("cleanup.model_path", "")) or not p.is_file():
+                return
+            size = modeldl.gb(p.stat().st_size)
+        except OSError:
+            return
+        from .theme import confirm
+        parent = self.settings_win if self.settings_win is not None and self.settings_win.isVisible() else None
+        new = model_display_name(self.cfg.get("cleanup.model_path", ""))
+        if not confirm(parent, "Delete old cleanup model?",
+                       f"{new} is loaded. Delete {model_display_name(old)} to free {size} GB?",
+                       "Delete", "It is no longer in use. Keep it if you want to switch back later."):
+            log.info("kept the previous cleanup model %s", p.name)
+            return
+        try:
+            p.unlink()
+        except OSError as e:
+            log.error("could not delete %s: %s", p, e)
+            self.bridge.toast.emit("error", f"Could not delete {model_display_name(old)} (see log)")
+            return
+        log.info("deleted the previous cleanup model %s (%s GB)", p.name, size)
+        self.bridge.toast.emit("info", f"Deleted {model_display_name(old)} - {size} GB freed")
+        self._refresh_settings_model()
+
+    def _retire_missing_previous_default(self) -> None:
+        """Before the config callbacks run, so nothing downloads that another file in models/ makes unneeded:
+        a config naming the previous default (Q8_0) whose file is gone (setup fetched Q6_K instead, or it was deleted)
+        uses the current default; a config naming the current default (Q6_K) whose file is missing while the Q8_0
+        file is there (a fresh config.json on an old install) keeps using Q8_0. Never downloads anything itself."""
+        cur = self.cfg.get("cleanup.model_path", "")
+        new, prev = f"models/{modeldl.DEFAULT_MODEL}", f"models/{modeldl.PREVIOUS_DEFAULT}"
+        if self._model_file_present(cur):
+            return
+        if same_model(cur, prev):
+            use = new
+        elif same_model(cur, new) and self._model_file_present(prev):
+            use = prev
+        else:
+            return
+        log.info("cleanup model %s is not in models/ - using %s instead", os.path.basename(str(cur)),
+                 os.path.basename(use))
+        self.cfg.set("cleanup.model_path", use)
 
     def toggle_pause(self) -> None:
         self.cfg.set("enabled", not self.cfg.get("enabled", True))
@@ -1851,6 +1980,10 @@ class LocalFlowApp:
     # ------------------------------------------------------------------ run
     def run(self) -> int:
         self._build_tray()
+        try:
+            self._retire_missing_previous_default()
+        except Exception:
+            log.exception("checking the cleanup model file failed")
         self.cfg.on_change(self._on_config_change)
         self._sync_search_discovery()       # only looks when web search is on (background thread)
         t = QTimer()

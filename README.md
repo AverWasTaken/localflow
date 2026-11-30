@@ -67,12 +67,20 @@ Inspired by Wispr Flow. Not affiliated.
 ## Custom-trained model (default since v1.2.0)
 
 Since v1.2.0 LocalFlow cleans up text with a model trained specifically for it: **Liquid AI's LFM3-1.7B, fine-tuned
-with LoRA** on LocalFlow's cleanup styles and command mode (`LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf`, about 1.8 GB). It is
+with LoRA** on LocalFlow's cleanup styles and command mode (`LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf`, about 1.4 GB). It is
 the default cleanup model and is downloaded automatically: setup fetches it from this repository's GitHub release,
 and if it is missing (setup skipped it, or the download failed) LocalFlow downloads it on its first start, checks its
 SHA-256 and loads it. Dictation works meanwhile with the basic regex cleanup, and the tray tooltip shows the progress.
 Earlier releases used Qwen3.5-4B; it is still available (install with `-WithQwen`, or drop any `.gguf` into `models`)
 and can be picked from the tray or Settings. Existing installs keep the model they had selected.
+
+The shipped file is the Q6_K quantization of the fine-tune (since v1.7.5; v1.2.0 to v1.7.4 shipped the Q8_0 file,
+`LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf`, about 1.8 GB). On the author's benchmark both scored nearly the same (Q6_K
+passed 494 of 639 checks, Q8_0 495; 193 of 219 real dictations each), while Q6_K uses about 400 MB less GPU memory and
+cleans up about 9% faster. Existing installs with the Q8_0 file keep using it. To switch, pick
+**LFM3-1.7B-LocalFlow-r1e3-Q6_K** under **Cleanup model** in the tray menu or Settings: LocalFlow downloads it (about
+1.4 GB) while keeping Q8_0 active until the download finishes and its checksum matches, then switches and asks whether
+to delete the old file.
 
 The training data is a mix of synthetic examples and a curated set of the author's own dictations. That data is not
 published.
@@ -100,8 +108,8 @@ the real-dictation result points the same way. The model's weights are covered b
 2. Run it. Windows SmartScreen may warn you because the installer isn't code-signed: click **More info**, then
    **Run anyway**.
 3. Click through the setup. After copying its files it opens a PowerShell window and downloads everything LocalFlow
-   needs: Python, the Python packages, llama.cpp and the AI models (about 4.3 GB, or about 2.5 GB if you untick the AI
-   cleanup model; LocalFlow then downloads it, about 1.8 GB, when it first starts). Windows asks for admin permission
+   needs: Python, the Python packages, llama.cpp and the AI models (about 3.9 GB, or about 2.5 GB if you untick the AI
+   cleanup model; LocalFlow then downloads it, about 1.4 GB, when it first starts). Windows asks for admin permission
    once, to add the startup task.
 4. When it's done, LocalFlow starts in the system tray. Hold **Ctrl+Alt** and talk.
 
@@ -130,10 +138,14 @@ The first launch on a new GPU can take about 30 seconds while CUDA compiles its 
 ### Requirements
 
 - Windows 10 or 11, 64-bit.
-- An NVIDIA GPU with 6 GB of VRAM or more is recommended (RTX 20-series or newer). The speech model and the cleanup
-  model both live on the GPU.
+- An NVIDIA GPU (RTX 20-series or newer) with 8 GB of VRAM or more is recommended. Both the speech and cleanup models
+  run on the GPU. Measured on one PC (RTX 5060 Ti 16 GB, each model measured on its own with peaks added up), they use
+  about 4.1 GB at peak on a card with 10 GB or more, and about 3.1 GB on a smaller card, where LocalFlow runs the
+  speech model in a memory-saving mode (see [GPU memory](#gpu-memory)). Windows and other programs need GPU memory too
+  (2.4 to 2.9 GB on the author's PC with a browser, Discord and more open). A 6 GB card should fit with a lighter
+  desktop, though no 6 GB or 8 GB card has been tested.
 - NVIDIA driver 580 or newer (the bundled llama.cpp build uses CUDA 13). Get it from nvidia.com/drivers.
-- About 7 GB of free disk: roughly 3 GB for the Python environment, 1.8 GB for the cleanup model, 1.6 GB for the
+- About 7 GB of free disk: roughly 3 GB for the Python environment, 1.4 GB for the cleanup model, 1.6 GB for the
   speech model, 0.6 GB for llama.cpp (4.5 GB more with the optional Qwen3.5-4B model).
 - A microphone and an internet connection during setup. After that everything runs offline.
 
@@ -171,6 +183,19 @@ To build the setup program yourself: install [Inno Setup 6.7 or newer](https://j
 (`winget install -e --id JRSoftware.InnoSetup`), then run `powershell -ExecutionPolicy Bypass -File installer\build.ps1`.
 The result is `dist\LocalFlow-Setup-<version>.exe`. Pushing a `v<version>` tag builds it on GitHub Actions and
 attaches it to the release (`.github/workflows/release.yml`).
+
+### GPU memory
+
+LocalFlow picks the speech model's precision from the card's total memory (`stt.compute_type`, default `"auto"`). On
+an NVIDIA card with less than 10 GB (under 10,240 MiB as `nvidia-smi` reports it) it runs Whisper as `int8_float16`,
+which needs about 1 GB less GPU memory (1.2 GB instead of 2.3 GB loaded). On 5,559 LibriSpeech recordings it was as
+accurate as `float16`; on the author's RTX 5060 Ti it transcribed 12 to 20% slower. Cards with 10 GB or more keep
+`float16`, and so does a PC where the card's memory cannot be read. Settings > **Speech recognition** shows the mode
+in use, and the log has a `speech model compute type` line saying why it was chosen.
+
+Configs from before v1.7.5 have the old default `"float16"` saved; the first launch of v1.7.5 updates it to `"auto"`
+once. If you want `float16` on a card under 10 GB, set `stt.compute_type` back to `"float16"` in config.json
+afterward, and it will stay there. Setting `"int8_float16"` forces the memory-saving mode on any card.
 
 ### Running without a GPU
 
@@ -431,6 +456,7 @@ hands-free lock off), `mic.match` and `mic.device` (see
 [Microphone](#microphone)), `audio.keep_open` (always-open stream + 400 ms pre-roll), `audio.mute_output_while_dictating` (default on: mutes
 the default speakers while you hold the keys and unmutes them on release; devices already muted are left alone; an
 `output_mute.json` marker in this folder makes the next start unmute them after a crash), `stt.model/language/device`,
+`stt.compute_type` (default "auto", see [GPU memory](#gpu-memory)),
 `cleanup.enabled/min_words`, `cleanup.keep_words` (default true: puts back words the cleanup model swapped on its
 own in `neutral`, `casual` and `code` styles), `cleanup.keep_words_sound_alike` (default true: keeps swaps that sound
 the same as what was said; set to false to put them back too), `command_mode.web_search/searxng_url` (see
@@ -467,9 +493,16 @@ flowchart LR
 Speech recognition and the AI run on your machine. Dictation audio is captured into memory, transcribed locally, and
 discarded; it is not written to disk. Meeting recordings and transcripts, which you start yourself, are saved locally in
 `%APPDATA%\LocalFlow` (`recordings\` and `transcripts.db`). The cleanup LLM is a llama.cpp server bound to `127.0.0.1:8765`, started and stopped by LocalFlow. There is
-no telemetry and no account. Network traffic is limited to the one-time downloads (llama.cpp from GitHub, models from
-Hugging Face), which happen at install time or the first time you pick a new model, and the update check, which only
-asks GitHub for the latest release. If you turn on [web search for questions](#web-search-for-questions) (off by
+no telemetry and no account. Network traffic is limited to the update check, which only asks GitHub for the latest
+release (and downloads the new setup program when you choose to update), and one-time model and program downloads:
+llama.cpp and the LocalFlow cleanup model from GitHub; the Whisper speech models, the optional Qwen3.5-4B model
+(`-WithQwen`) and the optional voice for spoken answers from Hugging Face (setup also fetches uv, Python and the Python
+packages). They happen at install time, on the first start if setup skipped the cleanup model, when you turn AI cleanup
+on while its model is missing, when you pick a cleanup model that is not downloaded yet, when you pick a speech model
+that is not on the PC yet, and the first time LocalFlow needs its CPU speech model (`small.en`): when the GPU fails, or
+in game mode set to keep dictation on the CPU. Nothing downloads in the background on its own: an install with the older
+Q8_0 cleanup model keeps it until you choose the Q6_K file. If you turn on
+[web search for questions](#web-search-for-questions) (off by
 default), the questions you ask in command mode are also sent to the search service (your own SearXNG, or
 DuckDuckGo, Bing, Wikipedia and wttr.in) and the top result pages are downloaded; your dictations are never sent.
 While web search is on and no **SearXNG address** is set, Tailscale discovery (on by default, optional) asks the local
@@ -552,7 +585,7 @@ localflow/           package: hotkey.py (WH_KEYBOARD_LL hook), audio.py (+ devwa
                      transcripts.py + transcripts_ui.py (transcript store and page), assistant.py (AI notes)
 bin/llama/           llama.cpp b12211 CUDA 13.5 build (llama-server.exe), downloaded by install.ps1
 bin/uv/              pinned uv, downloaded by install.ps1; python/ holds the Python it installs
-models/              LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf (default cleanup model), downloaded by install.ps1 or by
+models/              LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf (default cleanup model), downloaded by install.ps1 or by
                      the app on first start (localflow/modeldl.py); any other .gguf you add (e.g. Qwen3.5-4B, -WithQwen)
 scripts/             register-task.ps1 (startup task), stop.ps1, launch.pyw (Start Menu entry), lfcommon.ps1
                      calc_eval.py (calculator check against the running local model)
@@ -587,7 +620,7 @@ their own licenses:
 | [Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) ([faster-whisper conversion](https://huggingface.co/h2oai/faster-whisper-large-v3-turbo)) | speech-to-text on the GPU | MIT |
 | [Whisper small.en](https://huggingface.co/Systran/faster-whisper-small.en) | speech-to-text on the CPU fallback | MIT |
 | [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) ([GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)) | text cleanup (optional, default before v1.2.0) | Apache 2.0 |
-| [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B), fine-tuned for LocalFlow | text cleanup (default) | [LFM Open License v1.0](https://www.liquid.ai/lfm-license) |
+| [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B), fine-tuned for LocalFlow (Q6_K file since v1.7.5, Q8_0 before) | text cleanup (default) | [LFM Open License v1.0](https://www.liquid.ai/lfm-license) |
 
 Python dependencies and llama.cpp keep their own licenses as well.
 

@@ -2,6 +2,27 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.5] - 2026-11-30
+
+### Changed
+
+- LocalFlow needs less GPU memory. New installs get the cleanup model as a Q6_K file
+  (`LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf`, about 1.4 GB) instead of Q8_0 (about 1.8 GB). It is the same fine-tuned model:
+  on the author's benchmark it passed 494 of 639 checks against 495 for Q8_0, uses about 400 MB less GPU memory and
+  cleans up about 9% faster.
+- Existing installs with the Q8_0 file keep using it: updating downloads nothing and deletes nothing. To switch, pick
+  **LFM3-1.7B-LocalFlow-r1e3-Q6_K** under **Cleanup model** in the tray menu or Settings. LocalFlow keeps the current
+  model active while the new file downloads and passes its checksum check, then switches and asks whether to delete the
+  old file.
+- On NVIDIA cards with under 10 GB of VRAM, the speech model now runs in a memory-saving mode (`int8_float16`), which
+  uses about 1 GB less GPU memory with the same accuracy and transcribes a little slower. The new default
+  `stt.compute_type: "auto"` picks it from the card's memory; cards with 10 GB or more keep `float16`. Existing configs
+  with the old default `"float16"` are updated to `"auto"` once. Set `"float16"` again afterward to keep it on a card
+  under 10 GB.
+- Settings > **Speech recognition** shows how the speech model runs (GPU or CPU, and which mode).
+- The README requirements now give the measured GPU memory: about 3.1 GB at peak for both models on a card under
+  10 GB and about 4.1 GB on larger cards, measured on one PC. No 6 GB or 8 GB card has been tested.
+
 ## [1.7.4] - 2026-11-30
 
 ### Fixed

@@ -4,7 +4,7 @@
 # Safe to run again: it repairs whatever is missing and skips what is already in place.
 # Flags:
 #   -NoStart       don't launch LocalFlow at the end
-#   -SkipModel     don't download the AI cleanup model (about 1.8 GB); LocalFlow then downloads it on its first start
+#   -SkipModel     don't download the AI cleanup model (about 1.4 GB); LocalFlow then downloads it on its first start
 #   -WithQwen      also download Qwen3.5-4B Q8_0 (about 4.5 GB), the previous cleanup model (pick it in the tray menu)
 #   -NoTask        don't register the "LocalFlow" startup task (no admin prompt)
 #   -SkipTts       don't install the voice that reads command-mode answers aloud (about 10 GB; NVIDIA GPU only)
@@ -30,9 +30,12 @@ $LlamaAssets = [ordered]@{
 }
 # default cleanup model: the LocalFlow fine-tune, a release asset of this repo (same pin as localflow/modeldl.py)
 $ModelTag    = 'v1.2.0'
-$ModelFile   = 'LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf'
-$ModelSha256 = 'd7581422f333d2aef23118966a14c6f9363f2e6c6316d39b79c8535efc070e16'
+$ModelFile   = 'LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf'
+$ModelSha256 = '556e26342e0fea2ee3ca7e123c366cab7a7d829b1f997271125568cd644da8d7'
 $ModelUrl    = "https://github.com/AverWasTaken/localflow/releases/download/$ModelTag/$ModelFile"
+# the default up to 1.7.4 (Q8_0 of the same model): an install that has it keeps it, setup does not fetch Q6_K next to
+# it (the app's Cleanup model picker offers the switch)
+$OldModelFile = 'LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf'
 $QwenRepo = 'unsloth/Qwen3.5-4B-GGUF'     # optional (-WithQwen)
 $QwenFile = 'Qwen3.5-4B-Q8_0.gguf'
 $WhisperGpu = 'h2oai/faster-whisper-large-v3-turbo'
@@ -157,7 +160,7 @@ function Install-LocalFlow {
             $mb = 0
             if ([int]::TryParse(($first[2] -replace '[^\d]', ''), [ref]$mb)) { $script:gpuMb = $mb }
             if ($mb -gt 0 -and $mb -lt 5500) {
-                Warn "only $($first[2]) of VRAM. large-v3-turbo plus the cleanup model want about 6 GB. Set stt.model to small.en in config.json if loading fails."
+                Warn "Only $($first[2]) of VRAM detected. The speech and cleanup models use about 3.1 GB at peak on cards under 10 GB, plus what Windows and other programs use. If loading fails, set stt.model to small.en in config.json."
             }
         }
     }
@@ -170,6 +173,8 @@ function Install-LocalFlow {
 
     $venvPy = Join-Path $root '.venv\Scripts\python.exe'
     $gguf = Join-Path $root "models\$ModelFile"
+    $oldGguf = Join-Path $root "models\$OldModelFile"
+    $haveModel = (Test-Path $gguf) -or (Test-Path $oldGguf)
     $qwenGguf = Join-Path $root "models\$QwenFile"
     $llamaDir = Join-Path $binDir 'llama'
     $hfHub = if ($env:HF_HUB_CACHE) { $env:HF_HUB_CACHE } elseif ($env:HF_HOME) { Join-Path $env:HF_HOME 'hub' } `
@@ -181,12 +186,12 @@ function Install-LocalFlow {
     $need = 0.5
     if (-not (Test-Path $venvPy)) { $need += 4 } else { $need += 1 }
     if ((Get-LlamaBuild $llamaDir) -ne $LlamaTag) { $need += 2 }
-    if (-not $SkipModel -and -not (Test-Path $gguf)) { $need += 2 }
+    if (-not $SkipModel -and -not $haveModel) { $need += 1.5 }
     if ($WithQwen -and -not (Test-Path $qwenGguf)) { $need += 5 }
     $ttsReady = (Test-Path (Join-Path $root '.venv-tts\localflow-tts.txt')) -and
                 (Test-Path (Join-Path $root 'models\tts\Qwen3-TTS-12Hz-0.6B-CustomVoice\model.safetensors'))
     # spoken answers are optional: too little space for them skips them instead of failing the whole setup
-    # the voice keeps ~2.6 GB of VRAM on top of the ~6 GB speech + cleanup models: only on 10 GB+ cards
+    # the voice keeps ~2.6 GB of VRAM on top of the speech + cleanup models: only on 10 GB+ cards
     $script:ttsSmallGpu = $script:hasGpu -and $script:gpuMb -gt 0 -and $script:gpuMb -lt 10000
     $needTts = if ($script:hasGpu -and -not $script:ttsSmallGpu -and -not $SkipTts -and -not $ttsReady) { 10 } else { 0 }
     $needHf = if ($whisperCached) { 0 } elseif ($script:hasGpu) { 2 } else { 1 }
@@ -320,9 +325,12 @@ function Install-LocalFlow {
     # ------------------------------------------------------------ models
     $modelsDir = Join-Path $root 'models'
     if ($SkipModel) {
-        if (-not (Test-Path $gguf)) { Write-Host "`nSkipping the cleanup model (-SkipModel). LocalFlow downloads it (about 1.8 GB) the first time it starts with AI cleanup on." }
-    } elseif (-not (Test-Path $gguf)) {
-        Step 'Downloading the cleanup model (LFM3 1.7B LocalFlow fine-tune, about 1.8 GB)'
+        if (-not $haveModel) { Write-Host "`nSkipping the cleanup model (-SkipModel). LocalFlow downloads it (about 1.4 GB) the first time it starts with AI cleanup on." }
+    } elseif (Test-Path $gguf) { Write-Host 'Cleanup model: ok' }
+    elseif (Test-Path $oldGguf) {
+        Write-Host "Cleanup model: ok ($OldModelFile, kept). To switch to the smaller $ModelFile, pick it under Cleanup model in the tray menu or Settings."
+    } else {
+        Step 'Downloading the cleanup model (LFM3 1.7B LocalFlow fine-tune, about 1.4 GB)'
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
         # not fatal: the app downloads (and checks) the same file on its first start if this one fails
         try { Get-Verified $ModelUrl $gguf $ModelSha256 }
@@ -330,7 +338,7 @@ function Install-LocalFlow {
             Warn "The cleanup model was not downloaded: $($_.Exception.Message)"
             Write-Host '  Setup goes on: LocalFlow downloads the model on its first start instead (dictation works meanwhile with basic cleanup).'
         }
-    } else { Write-Host 'Cleanup model: ok' }
+    }
     if ($WithQwen) {
         if (-not (Test-Path $qwenGguf)) {
             Step 'Downloading Qwen3.5-4B Q8_0 (optional cleanup model, about 4.5 GB)'

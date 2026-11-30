@@ -72,6 +72,72 @@ def add_cuda_dll_dirs() -> None:
         log.warning("nvidia pip packages not found (%s); relying on system CUDA", e)
 
 
+# stt.compute_type "auto": NVIDIA cards with less total memory than this (MiB, as nvidia-smi reports it) run Whisper as
+# int8_float16 (about 1 GB less GPU memory, same accuracy on LibriSpeech, 12-20% slower on an RTX 5060 Ti); bigger
+# cards, unknown memory and the CPU keep float16. A 10 GB card reports 10240 MiB and keeps float16.
+SMALL_GPU_MIB = 10240
+GPU_MIB_ENV = "LOCALFLOW_TEST_GPU_MIB"      # test hook: pretend the card has this many MiB in total
+_gpu_mib_cache: list = []                   # [total MiB or None] once nvidia-smi was asked
+
+
+def _nvidia_smi() -> Optional[str]:
+    import shutil
+    exe = shutil.which("nvidia-smi")
+    if exe:
+        return exe
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    p = os.path.join(root, "System32", "nvidia-smi.exe")
+    return p if os.path.isfile(p) else None
+
+
+def gpu_total_mib() -> Optional[int]:
+    """Total memory of the first NVIDIA GPU in MiB (nvidia-smi, the same query as install.ps1), or None when there is
+    no NVIDIA driver or the query fails. Asked once per process."""
+    env = os.environ.get(GPU_MIB_ENV, "").strip()
+    if env:
+        try:
+            return int(env)
+        except ValueError:
+            log.warning("%s=%r is not a number - ignored", GPU_MIB_ENV, env)
+    if _gpu_mib_cache:
+        return _gpu_mib_cache[0]
+    mib = None
+    try:
+        import subprocess
+        exe = _nvidia_smi()
+        if exe:
+            out = subprocess.run([exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=10,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            first = (out.stdout or "").strip().splitlines()[:1]
+            if out.returncode == 0 and first:
+                mib = int(re.sub(r"[^\d]", "", first[0]) or 0) or None
+    except Exception as e:
+        log.info("GPU memory unknown (%s: %s)", type(e).__name__, e)
+    _gpu_mib_cache[:] = [mib]
+    return mib
+
+
+def resolve_compute_type(value, device: str, total_mib=None) -> tuple[str, str]:
+    """stt.compute_type -> (compute type for faster-whisper, why). Anything but "auto" is used as it is (why = "").
+    "auto": int8_float16 on a CUDA device with under SMALL_GPU_MIB of total memory, else float16 (also when the
+    memory cannot be read, and on the CPU: what every version before "auto" used)."""
+    v = str(value or "").strip()
+    if v.lower() != "auto":
+        return (v or "float16"), ""
+    if str(device or "").lower() != "cuda":
+        return "float16", "auto: not on the GPU"
+    try:
+        mib = (total_mib or gpu_total_mib)()
+    except Exception:
+        mib = None
+    if not mib:
+        return "float16", "auto: GPU memory unknown"
+    if mib < SMALL_GPU_MIB:
+        return "int8_float16", f"auto: GPU has {mib} MiB, under {SMALL_GPU_MIB}"
+    return "float16", f"auto: GPU has {mib} MiB"
+
+
 def _cuda_device_count() -> int:
     try:
         import ctranslate2
@@ -202,11 +268,14 @@ class Transcriber:
         t0 = time.perf_counter()
         name = name or st.get("model", "large-v3-turbo")
         device = device or st.get("device", "cuda")
-        compute = compute or st.get("compute_type", "float16")
+        compute = compute or st.get("compute_type", "auto")
         try:
             if device == "cuda" and _cuda_device_count() == 0:
                 # skip straight to the CPU model instead of downloading the big GPU model just to fail on it
                 raise RuntimeError("no CUDA device available")
+            compute, why = resolve_compute_type(compute, device)
+            if why:
+                log.info("speech model compute type %s (%s)", compute, why)
             path = self._resolve_staged(name)
             extra = {"cpu_threads": int(cpu_threads)} if cpu_threads else {}
             model = WhisperModel(path, device=device, compute_type=compute, **extra)
