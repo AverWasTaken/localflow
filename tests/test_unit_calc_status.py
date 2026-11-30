@@ -185,6 +185,16 @@ class CalcStatuses(unittest.TestCase):
         c.command("convert one foot to inches", "", "x", on_status=self.on_status)
         self.assertEqual(self.statuses, [pycalc.STATUS_WRITING, cleanup.STATUS_WORKING])
 
+    def test_decline_then_no_search_goes_back_to_working(self):
+        c = self.make(["NO_CALC", (pycalc.MIN_STATUS_S + 0.3, "About 12 inches.")])
+        web = mock.Mock(forced=False)
+        web.request.return_value = (None, 0.0)          # the router said no search
+        web.cap.side_effect = lambda t: t
+        web.tidy.side_effect = lambda t: t
+        out, info = c.answer("how many inches in a foot", "", "x", web=web, on_status=self.on_status)
+        self.assertEqual(out, "About 12 inches.")
+        self.assertEqual(self.statuses, [pycalc.STATUS_WRITING, cleanup.STATUS_WORKING])
+
     def test_no_status_after_the_answer_returns(self):
         c = self.make(["NO_CALC", "About 12 inches."])
         c.answer("how many inches in a foot", "", "x", on_status=self.on_status)

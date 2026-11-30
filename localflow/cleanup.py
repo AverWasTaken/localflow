@@ -1395,6 +1395,9 @@ class Cleaner:
             body = None
             if web is not None:
                 body, timeout = web.request(question, info, now)    # never raises; None = answer from memory
+                if body is None and info.get("calc") == "declined" and reset is None:
+                    # no search after a decline: "Writing code…" may still be up (the web only resets what it showed)
+                    reset = _DelayedStatus(on_status, STATUS_WORKING, pycalc.MIN_STATUS_S)
             if body is None:
                 body, timeout, why = self.answer_request(question, selection, app_name, now)
                 if body is None:
