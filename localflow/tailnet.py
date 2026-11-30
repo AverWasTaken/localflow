@@ -8,14 +8,17 @@ How a server is found (in a background thread, never while a question waits):
      its BackendState is "Running". Peers are matched on the first label of their MagicDNS name (``DNSName``), never
      on ``HostName`` (that is the OS host name: "DESKTOP-1A2B3C", "localhost" on phones). Offline peers are skipped.
      A stopped / logged-out client means "not on a tailnet": no server, and no name lookup either.
-  2. When the CLI is missing, fails, or its JSON does not have the expected shape (Tailscale says the format may
-     change): the candidate short names are resolved with the system resolver (MagicDNS answers them).
+  2. When the CLI is installed but fails, or its JSON does not have the expected shape (Tailscale says the format
+     may change): the candidate short names are resolved with the system resolver (MagicDNS answers them). Without
+     a Tailscale client installed there is no lookup at all: a 100.64.0.0/10 answer there could be carrier-grade NAT
+     or a corporate VPN (the same range), not a tailnet.
   3. Every address must be a Tailscale address (100.64.0.0/10 or fd7a:115c:a1e0::/48), and this PC's own address
      on the route to it must be one too (the traffic goes through the Tailscale interface). A machine called "hp" on
      a home network or the internet is never used. The probe and later searches connect to that checked IP literal
      (no second name lookup, no proxy, no redirects), so a DNS answer cannot change after the check.
   4. ``GET http://<ip>:<port>/config`` (short timeouts) must return SearXNG's config JSON (``instance_name`` plus
-     its engine and category lists). Its instance name is shown in Settings.
+     its engine and category lists), and ``/search?format=json`` with no query must not be refused with 403 (JSON
+     format turned off; no question text is sent). Its instance name is shown in Settings.
 
 The address found is kept in memory only (never written to config.json): leaving the tailnet reverts by itself.
 Nothing here raises; no question text is ever handled here.
@@ -255,7 +258,17 @@ def probe(ip: str, port: int, session_factory: Callable[[], requests.Session] = 
                 if size > PROBE_MAX_BYTES or time.monotonic() > deadline:
                     return ""
             data = json.loads(b"".join(chunks).decode("utf-8", "replace"))
-        return searxng_name(data)
+        name = searxng_name(data)
+        if not name:
+            return ""
+        # JSON search turned off -> SearXNG answers 403 before it looks at the (missing) query; on -> 400 "No query"
+        r = s.get(base_url(ip, port) + "/search", params={"format": "json"}, timeout=(PROBE_CONNECT_S, PROBE_TOTAL_S),
+                  allow_redirects=False, headers={"Accept": "application/json"})
+        r.close()
+        if r.status_code == 403:
+            log.info("tailnet: SearXNG %r on %s has the JSON format turned off; not used", name, ip)
+            return ""
+        return name
     except Exception as e:
         log.debug("tailnet: probe of %s failed (%s)", ip, type(e).__name__)
         return ""
@@ -268,7 +281,7 @@ def probe(ip: str, port: int, session_factory: Callable[[], requests.Session] = 
 
 
 def discover(hosts, port: int, status_fn: Callable[[], Optional[dict]] = tailscale_status,
-             resolve_fn: Callable = resolve_candidates, probe_fn: Callable[[str, int], str] = probe,
+             cli_fn: Callable[[], str] = find_cli, resolve_fn: Callable = resolve_candidates, probe_fn: Callable[[str, int], str] = probe,
              route_fn: Callable[[str, int], bool] = route_via_tailnet) -> Optional[Server]:
     """One discovery pass (blocking, a few seconds at most): the first candidate host, in ``hosts`` order, that
     passes every check in the module docstring. None when there is none."""
@@ -281,6 +294,9 @@ def discover(hosts, port: int, status_fn: Callable[[], Optional[dict]] = tailsca
         log.info("tailnet: Tailscale is not connected; no private search server")
         return None
     if state == "unknown":
+        if not cli_fn():
+            log.info("tailnet: Tailscale is not installed; no private search server")
+            return None
         via = "dns"
         cands = resolve_fn(hosts, port)
     n = 0

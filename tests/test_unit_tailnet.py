@@ -150,7 +150,7 @@ class ParseStatus(unittest.TestCase):
 
 
 class Probe(unittest.TestCase):
-    def session(self, resp=None, exc=None):
+    def session(self, resp=None, exc=None, search_status=400):
         calls = []
 
         class S:
@@ -161,6 +161,8 @@ class Probe(unittest.TestCase):
                 calls.append((url, kw, self.trust_env))
                 if exc:
                     raise exc
+                if url.endswith("/search"):
+                    return mock.Mock(status_code=search_status)     # 400 {"error": "No query"}: JSON is on
                 return resp
 
             def close(self):
@@ -183,6 +185,15 @@ class Probe(unittest.TestCase):
         self.assertEqual(kw["timeout"], (tn.PROBE_CONNECT_S, tn.PROBE_TOTAL_S))
         self.assertFalse(kw["allow_redirects"])
         self.assertFalse(trust_env)         # never through a proxy
+        url, kw, trust_env = calls[1]       # JSON format check: no query text
+        self.assertEqual((url, kw["params"], kw["allow_redirects"], trust_env),
+                         ("http://100.82.1.2:8888/search", {"format": "json"}, False, False))
+
+    def test_json_format_off_is_rejected(self):
+        S, calls = self.session(self.resp(SEARX_CONFIG), search_status=403)
+        self.assertEqual(tn.probe("100.82.1.2", 8888, session_factory=S), "")
+        S, _ = self.session(self.resp(SEARX_CONFIG), search_status=200)
+        self.assertEqual(tn.probe("100.82.1.2", 8888, session_factory=S), "hp search")
 
     def test_rejects_other_responses(self):
         for body, status in ((SEARX_CONFIG, 404), (SEARX_CONFIG, 302), (b"<html>router login</html>", 200),
@@ -212,7 +223,8 @@ class Probe(unittest.TestCase):
 
 
 class Discover(unittest.TestCase):
-    def run_discover(self, st, resolved=None, probe_ok=("100.82.1.2",), route_ok=lambda ip: True, hosts=HOSTS):
+    def run_discover(self, st, resolved=None, probe_ok=("100.82.1.2",), route_ok=lambda ip: True, hosts=HOSTS,
+                     cli="C:/Program Files/Tailscale/tailscale.exe"):
         probes, resolves = [], []
 
         def probe(ip, port):
@@ -222,8 +234,8 @@ class Discover(unittest.TestCase):
         def resolve(hosts, port):
             resolves.append(list(hosts))
             return resolved or []
-        server = tn.discover(hosts, 8888, status_fn=lambda: st, resolve_fn=resolve, probe_fn=probe,
-                             route_fn=lambda ip, port: route_ok(ip))
+        server = tn.discover(hosts, 8888, status_fn=lambda: st, cli_fn=lambda: cli, resolve_fn=resolve,
+                             probe_fn=probe, route_fn=lambda ip, port: route_ok(ip))
         return server, probes, resolves
 
     def test_found_through_the_cli(self):
@@ -244,7 +256,13 @@ class Discover(unittest.TestCase):
                                                      resolved=[tn.Candidate("hp", "hp", ["100.82.1.2"])])
         self.assertEqual((server, probes, resolves), (None, [], []))
 
-    def test_dns_fallback_when_cli_missing_or_odd(self):
+    def test_no_tailscale_installed_means_no_lookup(self):
+        # 100.64.0.0/10 is also carrier-grade NAT / corporate VPN space: without a Tailscale client, never trust it
+        server, probes, resolves = self.run_discover(None, resolved=[tn.Candidate("hp", "hp", ["100.82.1.2"])],
+                                                     cli="")
+        self.assertEqual((server, probes, resolves), (None, [], []))
+
+    def test_dns_fallback_when_cli_fails_or_odd(self):
         for st in (None, {"weird": True}):
             server, probes, resolves = self.run_discover(st, resolved=[tn.Candidate("hp", "hp", ["100.82.1.2"])])
             self.assertEqual((server.host, server.via, server.base_url), ("hp", "dns", "http://100.82.1.2:8888"))
@@ -286,7 +304,7 @@ class Discover(unittest.TestCase):
         def gai(host, port, fam, typ):
             looked.append(host)
             return [(socket.AF_INET, typ, 6, "", ("100.82.1.2", port))]
-        server = tn.discover(HOSTS, 8888, status_fn=lambda: None,
+        server = tn.discover(HOSTS, 8888, status_fn=lambda: None, cli_fn=lambda: "tailscale",
                              resolve_fn=lambda h, p: tn.resolve_candidates(h, p, resolver=gai),
                              probe_fn=lambda ip, port: "hp search", route_fn=lambda ip, port: True)
         self.assertEqual((server.host, looked), ("hp", ["hp"]))      # "searxng" / "search" never looked up

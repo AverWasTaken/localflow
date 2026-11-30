@@ -10,8 +10,8 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
   Settings > General > Command mode > **Find SearXNG on Tailscale** (`command_mode.searxng_discover`, on by default) is
   on, LocalFlow looks in the background for an online machine on your own tailnet named `hp`, `searxng` or `search`
   (`command_mode.searxng_discover_hosts`) running SearXNG on port 8888 (`command_mode.searxng_discover_port`) with JSON
-  output enabled. It reads machine names from `tailscale status --json` (falling back to MagicDNS lookup if needed),
-  accepts only Tailscale addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) routed through Tailscale, and checks
+  output enabled. It reads machine names from `tailscale status --json` (or a MagicDNS lookup when the client's answer
+  can't be read; nothing without Tailscale installed), accepts only Tailscale addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) routed through Tailscale, and checks
   SearXNG's `/config` page directly (no proxy, no redirects). Settings shows the active search server (using its
   SearXNG instance name), and history entries from a discovered server are marked
   `[answer, web: searxng '<name>' on Tailscale]`. The found address stays in memory only (never saved to `config.json`),

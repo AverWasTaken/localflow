@@ -371,9 +371,9 @@ history entry is marked `[answer, web: <provider>]` with those sites.
   (`command_mode.searxng_discover`, on by default) is on, LocalFlow looks in the background for a machine on your own
   Tailscale network named `hp`, `searxng` or `search` (`searxng_discover_hosts`) running SearXNG on port 8888
   (`searxng_discover_port`) with JSON output enabled. It asks the local Tailscale client (`tailscale status --json`) for
-  online machines, falls back to normal MagicDNS lookup if needed, accepts only Tailscale addresses routed through
-  Tailscale, and checks SearXNG's `/config` page directly (no proxy, no redirects). Settings shows the server's name
-  when found. The address is kept in memory only, never written to `config.json`, so leaving your tailnet returns to the
+  online machines (if the client is installed but its answer can't be read, it looks the names up through MagicDNS
+  instead; without Tailscale installed it does nothing), accepts only Tailscale addresses routed through Tailscale, and
+  checks SearXNG's `/config` page directly (no proxy, no redirects). Settings shows the server's name when found. The address is kept in memory only, never written to `config.json`, so leaving your tailnet returns to the
   public fallbacks by itself. It checks again every 10 minutes and soon after a search fails, and a question never waits
   for discovery. When a found server is used, your question text goes to it (its operator can see your searches, just
   like with a typed address) and the history entry is marked `[answer, web: searxng '<name>' on Tailscale]`. Turn
