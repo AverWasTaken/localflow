@@ -6,8 +6,8 @@ calculator paths had nothing:
   2. the calculator (Cleaner.wants_calc + _calc, command_mode.run_python); skipped for a forced search
   3. a ROUTER request to the local model: it replies "SEARCH: <query>" or "ANSWER". A leading "search ...",
      "look up ..." or "google ..." forces a search, a leading "no web ..." forbids one (split_prefix).
-  4. weather via wttr.in, else websearch.WebSearch (SearXNG first when configured, then DuckDuckGo / Bing /
-     Wikipedia), plus the readable text of the top pages, read in parallel
+  4. weather via wttr.in, else websearch.WebSearch (SearXNG first when configured or found on the user's tailnet,
+     then DuckDuckGo / Bing / Wikipedia), plus the readable text of the top pages, read in parallel
   5. the answer request with the results in <sources> (untrusted data, never instructions)
 Any failure in 3-5 (server down, timeout, no results, nothing on topic, no time left) falls back to the answer from
 the model's memory, with one log line: a search problem never fails the question. Router + search + pages + answer
@@ -15,6 +15,7 @@ stay inside command_mode.timeout_s. No question / query text is logged above DEB
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import time
@@ -114,7 +115,17 @@ def domain(url: str) -> str:
         d = (urlparse(url or "").hostname or "").lower()
     except Exception:
         return ""
+    if _is_ip(d):           # never "100.101.102.103" on the card: an address is not a site name
+        return ""
     return d[4:] if d.startswith("www.") else d
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
 
 
 def domains(results: list[Result], n: int = 3) -> list[str]:
@@ -204,6 +215,7 @@ class WebQuestion:
         # results
         self.searched = False               # a search answered: the answer request carries <sources>
         self.provider = ""                  # searxng | duckduckgo | bing | wikipedia | wttr.in
+        self.server = ""                    # provider searxng found on the tailnet: its instance name
         self.results = 0
         self.pages = 0
         self.ms = 0
@@ -340,6 +352,7 @@ class WebQuestion:
                 self._fall_back(f"no results on topic ({out.provider})")
                 return []
             sources, self.provider = out.results, out.provider
+            self.server = str(getattr(out, "server", "") or "")
             n_pages = int(self._num("search_pages", 2, 0, 5))
             budget = min(PAGE_BUDGET_S, self._num("search_timeout_s", 6.0, 1.0, 60.0), self.left() - self._reserve())
             if n_pages > 0 and budget >= 1.0 and any(not r.text for r in sources):

@@ -2,8 +2,10 @@
 readable text of the top pages.
 
 Providers, tried in order until one returns results:
-  1. a SearXNG instance (``command_mode.searxng_url``, JSON API) when configured; its direct answers and infoboxes
-     come first. The SearXNG address may be on your own network (it is your server).
+  1. a SearXNG instance (``command_mode.searxng_url``, JSON API) when configured, else one found on the user's own
+     Tailscale network (tailnet.py, ``discovered``); its direct answers and infoboxes come first. The SearXNG address
+     may be on your own network (it is your server). It gets a short connect timeout, and an unreachable server
+     (or one that refuses JSON: HTTP 403) is skipped for a while, so the fallbacks below keep their time.
   2. DuckDuckGo's HTML endpoint (html.duckduckgo.com/html/); its bot-check page puts it on a cooldown
   3. Bing's HTML results page
   4. the Wikipedia API (article intros; always reachable, good for people / places / things)
@@ -42,6 +44,11 @@ DDG_URL = "https://html.duckduckgo.com/html/"
 BING_URL = "https://www.bing.com/search"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 DDG_COOLDOWN_S = 30 * 60        # after a bot-check page, skip DuckDuckGo this long
+SEARXNG_CONNECT_S = 1.5         # SearXNG connect timeout (a dead server must not eat the search window)
+SEARXNG_READ_MIN_S = 3.0        # its read timeout: max(this, SEARXNG_READ_SHARE x search_timeout_s), within the window
+SEARXNG_READ_SHARE = 0.6
+SEARXNG_COOLDOWN_S = 5 * 60     # after a connection failure, skip that SearXNG this long
+SEARXNG_403_COOLDOWN_S = 30 * 60    # HTTP 403: JSON format turned off on that server
 MAX_PAGE_BYTES = 800_000        # page fetch size cap
 SNIPPET_CHARS = 300
 
@@ -66,6 +73,7 @@ class SearchOutcome:
     tried: list[str] = field(default_factory=list)
     relevant: bool = False      # the results share most of the query's words (False = best effort)
     query: str = ""             # the query that produced the results
+    server: str = ""            # provider "searxng" found on the tailnet: its instance name ("" = otherwise)
 
 
 def _clean(s: str) -> str:
@@ -619,8 +627,14 @@ class WebSearch:
 
     def __init__(self, searxng_url: str = "", timeout_s: float = 6.0, page_timeout_s: float = 6.0,
                  n_results: int = 5, page_chars: int = 1500, session_factory: Callable[[], requests.Session] = None,
-                 host_check: Callable[[str], bool] = _resolves_public):
+                 host_check: Callable[[str], bool] = _resolves_public, discovered: Optional[Callable] = None,
+                 on_server_down: Optional[Callable] = None):
+        """``discovered`` (no ``searxng_url``): returns the tailnet.Server found on the user's tailnet, or None;
+        called per search, never blocks. ``on_server_down(server)``: that server failed to connect."""
         self.searxng_url = normalize_base_url(searxng_url)
+        self._discovered = discovered if not self.searxng_url else None
+        self._on_server_down = on_server_down
+        self._searxng_off: dict[str, float] = {}     # base URL -> monotonic time its cooldown ends
         self.timeout_s = float(timeout_s)
         self.page_timeout_s = float(page_timeout_s)
         self.n = int(n_results)
@@ -636,11 +650,61 @@ class WebSearch:
         return s
 
     # ---- providers: each returns results (possibly empty) or raises
-    def _searxng(self, s, q, timeout):
-        # the instance is the user's own server: it may be on localhost / the LAN (no public-host check here)
-        r = s.get(self.searxng_url + "/search", params={"q": q, "format": "json"}, timeout=timeout)
+    def _searxng_timeout(self, timeout: float) -> tuple[float, float]:
+        """(connect, read) for a SearXNG request with ``timeout`` seconds left in the search window."""
+        read = min(timeout, max(SEARXNG_READ_MIN_S, SEARXNG_READ_SHARE * self.timeout_s))
+        return min(SEARXNG_CONNECT_S, timeout), read
+
+    def _searxng_cool(self, base: str, seconds: float, why: str) -> None:
+        with self._lock:
+            self._searxng_off[base] = time.monotonic() + seconds
+        log.info("web search: SearXNG %s; skipped for %d min", why, int(seconds // 60))
+
+    def _searxng_get(self, s, base: str, q: str, timeout: float, private: bool = False):
+        # the instance is the user's own server: it may be on localhost / the LAN (no public-host check here).
+        # A tailnet server found by discovery (private): its checked IP literal, no proxy, no redirects.
+        try:
+            r = s.get(base + "/search", params={"q": q, "format": "json"}, timeout=self._searxng_timeout(timeout),
+                      **({"allow_redirects": False} if private else {}))
+        except (requests.ConnectionError, ConnectionError):        # refused / unreachable / connect timeout
+            self._searxng_cool(base, SEARXNG_COOLDOWN_S, "unreachable")
+            raise
+        if r.status_code == 403:                                    # JSON format not enabled on that server
+            self._searxng_cool(base, SEARXNG_403_COOLDOWN_S, "refused JSON (HTTP 403)")
+        if private and 300 <= r.status_code < 400:
+            raise RuntimeError(f"redirect {r.status_code}")
         r.raise_for_status()
         return parse_searxng(r.json(), self.n, self.page_chars)
+
+    def _searxng(self, s, q, timeout):
+        return self._searxng_get(s, self.searxng_url, q, timeout)
+
+    def _tailnet_provider(self, server) -> Callable:
+        def run(_s, q, timeout):
+            ps = None
+            try:
+                ps = self._session()
+                ps.trust_env = False        # straight to the tailnet IP, never through a proxy
+                return self._searxng_get(ps, server.base_url, q, timeout, private=True)
+            except (requests.ConnectionError, ConnectionError):
+                if self._on_server_down is not None:
+                    try:
+                        self._on_server_down(server)
+                    except Exception:
+                        log.exception("web search: on_server_down failed")
+                raise
+            finally:
+                if ps is not None:
+                    try:
+                        ps.close()
+                    except Exception:
+                        pass
+        run.server = server.name
+        return run
+
+    def _searxng_ok(self, base: str) -> bool:
+        with self._lock:
+            return time.monotonic() >= self._searxng_off.get(base, 0.0)
 
     def _ddg(self, s, q, timeout):
         r = s.post(DDG_URL, data={"q": q, "kl": "us-en"}, timeout=timeout)
@@ -666,7 +730,15 @@ class WebSearch:
     def providers(self) -> list[tuple[str, Callable]]:
         out = []
         if self.searxng_url:
-            out.append(("searxng", self._searxng))
+            if self._searxng_ok(self.searxng_url):
+                out.append(("searxng", self._searxng))
+        elif self._discovered is not None:
+            try:
+                server = self._discovered()
+            except Exception:
+                server = None
+            if server is not None and self._searxng_ok(server.base_url):
+                out.append(("searxng", self._tailnet_provider(server)))
         with self._lock:
             ddg_ok = time.monotonic() >= self._ddg_off_until
         if ddg_ok:
@@ -716,6 +788,7 @@ class WebSearch:
                         log.debug("web search: %s -> %d results, %d relevant (query %d, %d ms)", name, len(res),
                                   len(good), qi + 1, ms)
                         out.results, out.provider, out.relevant, out.query = good, name, True, qq
+                        out.server = getattr(fn, "server", "")
                         return out
                     if res:
                         # off-topic results (e.g. Bing matching one word): kept only as a last resort
@@ -723,6 +796,7 @@ class WebSearch:
                                   qi + 1, ms)
                         if not out.results:
                             out.results, out.provider, out.query = res, name, qq
+                            out.server = getattr(fn, "server", "")
                         errors.append(f"{name}: no relevant results")
                     else:
                         errors.append(f"{name}: no results")

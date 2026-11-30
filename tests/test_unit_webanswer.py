@@ -43,9 +43,10 @@ class FakeResp:
 class FakeSearch:
     """Stands in for websearch.WebSearch: records what was asked, never touches the network."""
 
-    def __init__(self, results=None, error="", weather=None, provider="searxng", relevant=True, raises=None):
+    def __init__(self, results=None, error="", weather=None, provider="searxng", relevant=True, raises=None,
+                 server=""):
         self.results, self.error, self._weather = results or [], error, weather
-        self.provider, self.relevant, self.raises = provider, relevant, raises
+        self.provider, self.relevant, self.raises, self.server = provider, relevant, raises, server
         self.queries, self.alternatives, self.deadlines, self.weather_calls, self.fetched = [], [], [], [], []
 
     def search(self, q, cancelled=lambda: False, alternatives=(), deadline=None):
@@ -56,7 +57,8 @@ class FakeSearch:
             raise self.raises
         return SearchOutcome(results=[Result(r.title, r.url, r.snippet, r.text, r.date, r.direct) for r in self.results],
                              provider=self.provider if self.results else "", error=self.error, query=q,
-                             relevant=bool(self.results) and self.relevant)
+                             relevant=bool(self.results) and self.relevant,
+                             server=self.server if self.results else "")
 
     def fetch_texts(self, results, query="", n_pages=2, budget_s=None):
         self.fetched.append((n_pages, budget_s))

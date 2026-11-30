@@ -35,6 +35,7 @@ from .stt import ModelUnloaded, Transcriber
 from .tts import TtsManager
 from .uifmt import fmt_chord
 from .websearch import WebSearch
+from . import tailnet
 
 try:    # transcripts / meeting recorder: optional, dictation keeps working if their deps are missing
     from .jobs import JobError, TranscriptService
@@ -179,6 +180,9 @@ class LocalFlowApp:
         self._answer_until = 0.0       # monotonic time the overlay answer card hides; toasts wait until then
         self._websearch: Optional[WebSearch] = None     # command_mode.web_search: kept (DuckDuckGo cooldown)
         self._websearch_sig: Optional[tuple] = None
+        # command_mode.searxng_discover: a SearXNG server on the user's tailnet, looked for in the background only
+        # while web search is on and no searxng_url is set (_sync_search_discovery)
+        self.search_finder = tailnet.ServerFinder()
         self._mode = "dictate"         # mode of the current / last recording: dictate | command
         self._target = (0, "", "")     # command mode: (hwnd, exe, title) of the window at key-down
         self._cmd_stop_sent = False
@@ -778,13 +782,46 @@ class LocalFlowApp:
             except (TypeError, ValueError):
                 return float(default)
         timeout = max(1.0, min(60.0, num("search_timeout_s", 6.0)))
-        sig = (str(cfg.get("command_mode.searxng_url", "") or ""), timeout,
+        sig = (str(cfg.get("command_mode.searxng_url", "") or "").strip(), timeout,
                int(max(200, min(20000, num("search_page_chars", 1500)))))
         if self._websearch is None or sig != self._websearch_sig:
+            finder = self.search_finder
             self._websearch = WebSearch(searxng_url=sig[0], timeout_s=timeout,
-                                        page_timeout_s=min(timeout, webanswer.PAGE_BUDGET_S), page_chars=sig[2])
+                                        page_timeout_s=min(timeout, webanswer.PAGE_BUDGET_S), page_chars=sig[2],
+                                        discovered=finder.current, on_server_down=finder.report_failure)
             self._websearch_sig = sig
         return self._websearch
+
+    def _search_discovery_on(self) -> bool:
+        cfg = self.cfg
+        return (self._web_on() and bool(cfg.get("command_mode.searxng_discover", True))
+                and not str(cfg.get("command_mode.searxng_url", "") or "").strip())
+
+    def _sync_search_discovery(self) -> None:
+        """Start / stop looking for a SearXNG server on the tailnet to match the settings (background thread; off,
+        and no request of any kind, while web search is off or a searxng_url is set)."""
+        try:
+            self.search_finder.configure(
+                self._search_discovery_on(),
+                self.cfg.get("command_mode.searxng_discover_hosts", list(tailnet.DEFAULT_HOSTS)),
+                self.cfg.get("command_mode.searxng_discover_port", tailnet.DEFAULT_PORT))
+        except Exception:
+            log.exception("search server discovery: configure failed")
+
+    def search_server_status(self) -> dict:
+        """Which search server a question would use now (Settings). ``state``: off (web search off) | custom
+        (searxng_url set) | manual (discovery off) | looking | found | none; ``name`` / ``host`` when found."""
+        if not self._web_on():
+            return {"state": "off"}
+        url = str(self.cfg.get("command_mode.searxng_url", "") or "").strip()
+        if url:
+            return {"state": "custom", "url": url}
+        if not self.cfg.get("command_mode.searxng_discover", True):
+            return {"state": "manual"}
+        state, server = self.search_finder.status()
+        if state == "found" and server is not None:
+            return {"state": "found", "name": server.name, "host": server.host}
+        return {"state": "none" if state == "none" else "looking"}
 
     def _answer_question(self, rid, instruction: str, target, dur: float, stt_ms: int, t_rel: float) -> None:
         """Command mode question: answer it in the overlay card (exactly when it is a time span / arithmetic,
@@ -817,7 +854,8 @@ class LocalFlowApp:
         total_ms = int((time.perf_counter() - t_rel) * 1000)
         note = f"  [answer, on selection: {len(selection)} chars]" if selection else "  [answer]"
         if web is not None and web.searched:
-            note = f"  [answer, web: {web.provider or 'search'}]"
+            server = getattr(web, "server", "")
+            note = f"  [answer, web: {web.provider or 'search'}" + (f" '{server}' on Tailscale]" if server else "]")
             if web.domains:
                 note += f"  [sources: {', '.join(web.domains)}]"
         if info.get("python"):
@@ -1366,6 +1404,8 @@ class LocalFlowApp:
 
     def _apply_config(self, ch) -> None:
         try:
+            if ch("command_mode"):
+                self._sync_search_discovery()
             if ch("hotkey"):
                 self.hotkey.set_hotkey(self.cfg.get("hotkey"))
             if ch("command_mode", "enabled") or ch("command_mode", "hotkey"):
@@ -1780,6 +1820,7 @@ class LocalFlowApp:
     def run(self) -> int:
         self._build_tray()
         self.cfg.on_change(self._on_config_change)
+        self._sync_search_discovery()       # only looks when web search is on (background thread)
         t = QTimer()
         t.setInterval(2000)
         t.timeout.connect(self.cfg.reload_if_changed)

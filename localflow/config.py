@@ -66,7 +66,13 @@ DEFAULTS: dict[str, Any] = {
         # DuckDuckGo / Bing / Wikipedia fallbacks, weather from wttr.in). "search ..." / "look up ..." force a
         # search, "no web ..." forbids one; questions about selected text never search.
         "web_search": False,
-        "searxng_url": "",           # e.g. "http://127.0.0.1:8888" (JSON format enabled); "" = not used
+        "searxng_url": "",           # e.g. "http://127.0.0.1:8888" (JSON format enabled); "" = automatic (below)
+        # automatic (searxng_url empty, web_search on): ask the local Tailscale client for a machine on your own
+        # tailnet whose name is one of these, with a SearXNG server on this port. Only Tailscale addresses are
+        # used; the address found is kept in memory, never written here. False = no discovery.
+        "searxng_discover": True,
+        "searxng_discover_hosts": ["hp", "searxng", "search"],
+        "searxng_discover_port": 8888,
         "search_pages": 2,           # result pages read for the answer
         "search_page_chars": 1500,   # text kept per page
         "search_timeout_s": 6.0,     # the search itself; slow pages are skipped (answered from snippets)
@@ -395,7 +401,8 @@ PERSISTED_KEYS = {"auto_style", "profiles", "process_groups", "styles", "abbrevi
                   "updates"}
 # keys added to an existing section after it was persisted: an existing config.json that lacks one is saved once
 # (merged with the defaults, nothing else changes) so the new keys show up in the file and are easy to edit
-ADDED_SECTION_KEYS = {"command_mode": ("web_search", "searxng_url", "search_pages", "search_page_chars",
+ADDED_SECTION_KEYS = {"command_mode": ("web_search", "searxng_url", "searxng_discover", "searxng_discover_hosts",
+                                       "searxng_discover_port", "search_pages", "search_page_chars",
                                        "search_timeout_s")}
 
 

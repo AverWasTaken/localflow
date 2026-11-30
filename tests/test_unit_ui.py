@@ -150,16 +150,17 @@ class Window(unittest.TestCase):
 
     def test_web_search_rows(self):
         from PySide6.QtWidgets import QLabel
+        from localflow.settings_ui import SEARXNG_PLACEHOLDER, SEARXNG_TITLE
         cfg, w = self.make()
         w.reload()
         texts = [lb.text() for lb in w.findChildren(QLabel)]
         for t in ("Search the web for questions", "Your question is sent to a search service and the top two result pages are opened. "
                   "Questions about selected text never search.",
-                  "SearXNG address (optional)"):
+                  SEARXNG_TITLE):
             self.assertIn(t, texts)
         self.assertFalse(w.web_sw.isChecked())                      # off by default
         self.assertTrue(w.web_sw.isEnabled())
-        self.assertEqual(w.searxng_edit.placeholderText(), "http://host:8888")
+        self.assertEqual(w.searxng_edit.placeholderText(), SEARXNG_PLACEHOLDER)
         self.assertFalse(w.searxng_edit.isEnabled())                # only while the switch is on
         w.web_sw.setChecked(True)
         self.assertTrue(w.searxng_edit.isEnabled())
@@ -187,6 +188,85 @@ class Window(unittest.TestCase):
         self.assertTrue(w.web_sw.isChecked())
         self.assertTrue(w.searxng_edit.isEnabled())
         self.assertEqual(w.searxng_edit.text(), "http://10.0.0.2:8888")
+
+    def test_tailscale_discover_switch(self):
+        cfg, w = self.make()
+        w.reload()
+        self.assertTrue(w.discover_sw.isChecked())                  # default on
+        self.assertFalse(w.discover_sw.isEnabled())                 # web search off
+        w.web_sw.setChecked(True)
+        self.assertTrue(w.discover_sw.isEnabled())                  # web on, address empty
+        w.searxng_edit.setText("http://10.0.0.2:8888")
+        self.assertFalse(w.discover_sw.isEnabled())                 # an address wins: live while typing
+        w.searxng_edit.setText("   ")
+        self.assertTrue(w.discover_sw.isEnabled())                  # blank = automatic
+        w.discover_sw.setChecked(False)
+        self.assertTrue(w.save())
+        self.assertFalse(cfg.get("command_mode.searxng_discover"))
+        self.assertEqual(cfg.get("command_mode.searxng_url"), "")
+        cfg.set("command_mode.searxng_discover", True, save=False)
+        w.reload()
+        self.assertTrue(w.discover_sw.isChecked())
+        w.ask_sw.setChecked(False)                                  # web row disabled -> switch disabled too
+        self.assertFalse(w.discover_sw.isEnabled())
+
+    def test_search_status_line(self):
+        from localflow.settings_ui import SEARCH_STATUS_TEXT, search_status_text
+        cfg, w = self.make()
+        w.reload()
+        w._refresh_search_status()                                  # no app (demo / tests): hidden
+        self.assertTrue(w.search_status.isHidden())
+        self.assertFalse(w._search_status_timer.isActive())
+
+        class FakeApp:
+            st = {"state": "off"}
+
+            def search_server_status(self):
+                return dict(self.st)
+
+        fake = FakeApp()
+        w.app = fake
+        w._refresh_search_status()
+        self.assertTrue(w.search_status.isHidden())                 # web search off
+        fake.st = {"state": "found", "name": "hp", "host": "100.64.0.5"}
+        w._refresh_search_status()
+        self.assertFalse(w.search_status.isHidden())
+        self.assertEqual(w.search_status.text(), SEARCH_STATUS_TEXT["found"].format(name="hp", host="100.64.0.5"))
+        self.assertIn("hp", w.search_status.text())
+        for state in ("none", "custom", "manual", "looking"):
+            fake.st = {"state": state, "url": "http://x"}
+            w._refresh_search_status()
+            self.assertFalse(w.search_status.isHidden())
+            self.assertEqual(w.search_status.text(), SEARCH_STATUS_TEXT[state])
+        fake.st = {"state": "off"}
+        w._refresh_search_status()
+        self.assertTrue(w.search_status.isHidden())
+        self.assertEqual(search_status_text(None), "")
+        self.assertEqual(search_status_text({"state": "weird"}), "")
+
+        def boom():
+            raise RuntimeError("app gone")
+        fake.search_server_status = boom
+        w._refresh_search_status()                                  # never raises; hides
+        self.assertTrue(w.search_status.isHidden())
+
+    def test_search_status_timer_follows_visibility(self):
+        cfg, w = self.make()
+
+        class FakeApp:
+            def search_server_status(self):
+                return {"state": "manual"}
+
+        w.app = FakeApp()
+        w.show()
+        self.qapp.processEvents()
+        self.assertTrue(w._search_status_timer.isActive())
+        self.assertFalse(w.search_status.isHidden())
+        w.hide()
+        self.qapp.processEvents()
+        self.assertFalse(w._search_status_timer.isActive())
+        w.app = None
+        w.deleteLater()
 
     def test_handsfree_lock_switch(self):
         from PySide6.QtWidgets import QLabel

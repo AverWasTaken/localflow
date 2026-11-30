@@ -2,6 +2,35 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.0] - 2026-11-30
+
+### Added
+
+- Automatic SearXNG discovery on your Tailscale network: when web search is on, **SearXNG address** is blank and
+  Settings > General > Command mode > **Find SearXNG on Tailscale** (`command_mode.searxng_discover`, on by default) is
+  on, LocalFlow looks in the background for an online machine on your own tailnet named `hp`, `searxng` or `search`
+  (`command_mode.searxng_discover_hosts`) running SearXNG on port 8888 (`command_mode.searxng_discover_port`) with JSON
+  output enabled. It reads machine names from `tailscale status --json` (falling back to MagicDNS lookup if needed),
+  accepts only Tailscale addresses (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) routed through Tailscale, and checks
+  SearXNG's `/config` page directly (no proxy, no redirects). Settings shows the active search server (using its
+  SearXNG instance name), and history entries from a discovered server are marked
+  `[answer, web: searxng '<name>' on Tailscale]`. The found address stays in memory only (never saved to `config.json`),
+  rechecks every 10 minutes and soon after a failed search, and never delays a question. Nothing runs while web search is
+  off, and typing a **SearXNG address** turns discovery off. New `command_mode` keys (`searxng_discover`,
+  `searxng_discover_hosts`, `searxng_discover_port`) are added to an existing `config.json` on the next start; an empty
+  `searxng_url` now means automatic.
+
+### Changed
+
+- Settings > General > Command mode: renamed "SearXNG address (optional)" to **SearXNG address** (blank now means
+  automatic) and added a status line under the search controls showing which server is in use.
+
+### Fixed
+
+- An unreachable SearXNG server (typed or discovered) no longer uses up the full 6 s search timeout and blocks the
+  DuckDuckGo, Bing and Wikipedia fallbacks. Connecting to SearXNG now times out after 1.5 s, and a server that cannot be
+  reached is skipped for 5 minutes (30 minutes after HTTP 403, when its JSON format is turned off).
+
 ## [1.6.0] - 2026-11-29
 
 ### Added
