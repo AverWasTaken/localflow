@@ -1048,7 +1048,8 @@ class Cleaner:
                 return out, ""
             fixed, reverts = keepwords.repair(
                 raw, out, vocab, self.cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS) or {},
-                sd.get("word_map") or {}, self._settings_text(sd))
+                sd.get("word_map") or {}, self._settings_text(sd),
+                sound_alike=bool(self.cfg.get("cleanup.keep_words_sound_alike", True)))
             if not reverts or fixed == out:
                 return out, ""
             log.info("keep_words: put back %d spoken word swap(s): %s", len(reverts),

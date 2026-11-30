@@ -2,6 +2,14 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [VERSION] - 2026-11-30
+
+### Fixed
+
+- When the cleanup model fixes a word the speech model misheard as a same-sounding one ("next weak" -> "next week",
+  "pie torch" -> "PyTorch"), the word guard now keeps the fix instead of putting the misheard word back (in `neutral`,
+  `casual` and `code` styles; other swaps still go back). Set `cleanup.keep_words_sound_alike: false` to turn it off.
+
 ## [1.7.1] - 2026-11-30
 
 ### Added

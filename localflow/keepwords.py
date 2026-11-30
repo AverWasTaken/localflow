@@ -14,7 +14,11 @@ An output word is supported when
   - it is one of the light grammar fixes the prompt allows: a homophone (their/there/they're, then/than, ...),
     subject-verb agreement (show/shows, was/were, is/are, has/have, do/does), a/an,
   - it is a dictionary word replacing a similar-sounding spoken word (sky -> Skye, "a j" -> AJ; NOT an unrelated
-    word: slash -> Fifine), or
+    word: slash -> Fifine),
+  - the region sounds the same as the spoken words it replaces: a speech-to-text mishearing the model repaired
+    ("next weak" -> "next week", "a desert" -> "a dessert", "pie torch" -> "PyTorch"). "Sounds the same" is a strict
+    spelling-rule test (sound_skeleton: equal consonant skeleton of 2+ sounds, at most 3 words a side, no digits), so
+    "pitch yaw" -> "YAPAC" or "unhelped" -> "helpers" still go back (cleanup.keep_words_sound_alike), or
   - the user's own settings ask for it (replacement / snippet targets, abbreviations, word_map values, the words of a
     custom style prompt or custom style examples), so a rule like "replace AJ with Aiden Morales" keeps working.
 
@@ -310,6 +314,35 @@ class _Ctx:
     vocab: dict          # canonical joined vocab entry -> True
     vocab_words: set
     settings_words: set
+    sound_alike: bool = False
+
+
+def _sound_word(w: str) -> str:
+    w = re.sub(r"[^a-z]", "", w.lower())
+    w = re.sub(r"^(?:wr|kn|ps)", lambda m: m.group(0)[1], w)       # silent first letter: write, know, psych
+    return re.sub(r"^y(?=[aeiou])", "Y", w)                          # "yaw", "you": that y is a consonant
+
+
+def sound_skeleton(words: Iterable[str]) -> str:
+    """Rough consonant skeleton of how ``words`` sound, from spelling rules only: weak / week -> "wk",
+    desert / dessert -> "dsrt", "pie torch" / "pytorch" -> "ptrX", "rush our" / "rush hour" -> "rSr"."""
+    s = re.sub(r"(.)\1+", r"\1", "".join(_sound_word(w) for w in words))
+    for a, b in (("tch", "X"), ("sch", "sk"), ("ch", "X"), ("sh", "S"), ("ph", "f"), ("gh", ""), ("ck", "k"),
+                 ("wh", "w"), ("th", "t"), ("dg", "j")):
+        s = s.replace(a, b)
+    s = re.sub(r"c(?=[eiy])", "s", s).replace("c", "k").replace("q", "k").replace("x", "ks").replace("z", "s")
+    s = re.sub(r"w(?![aeiou])", "", s).replace("h", "")
+    return re.sub(r"[aeiouy]", "", s)
+
+
+def _sounds_alike(r_surf: list[str], o_surf: list[str]) -> bool:
+    """The output words of a region sound like the spoken words they replace (a mishearing the model repaired)."""
+    if not (0 < len(r_surf) <= 3 and 0 < len(o_surf) <= 3):
+        return False
+    if any(ch.isdigit() for w in r_surf + o_surf for ch in w):
+        return False
+    a = sound_skeleton(r_surf)
+    return len(a) >= 2 and a == sound_skeleton(o_surf)
 
 
 def _similar_dict_word(o_run: list[str], r_words: list[str]) -> bool:
@@ -328,6 +361,14 @@ def _similar_dict_word(o_run: list[str], r_words: list[str]) -> bool:
 def _region_ok(r_c: list[str], o_c: list[str], r_surf: list[str], o_surf: list[str], pool: Counter,
                ctx: _Ctx) -> Optional[Counter]:
     """Counter of pool words this region uses if every output word is supported, else None."""
+    take = _words_supported(r_c, o_c, r_surf, o_surf, pool, ctx)
+    if take is None and ctx.sound_alike and _sounds_alike(r_surf, o_surf):
+        return Counter()
+    return take
+
+
+def _words_supported(r_c: list[str], o_c: list[str], r_surf: list[str], o_surf: list[str], pool: Counter,
+                     ctx: _Ctx) -> Optional[Counter]:
     if not o_c:
         return Counter()
     if r_c and _alnum("".join(r_c)) == _alnum("".join(o_c)):
@@ -428,17 +469,19 @@ class Revert:
 
 
 def repair(raw: str, out: str, vocab: Iterable[str] = (), abbreviations: Optional[dict] = None,
-           word_map: Optional[dict] = None, settings_text: Iterable[str] = ()) -> tuple[str, list[Revert]]:
+           word_map: Optional[dict] = None, settings_text: Iterable[str] = (),
+           sound_alike: bool = True) -> tuple[str, list[Revert]]:
     """(repaired output, reverted regions). ``settings_text``: strings from the user's settings whose words count as
-    asked for (replacement / snippet targets, custom style prompt, ...)."""
+    asked for (replacement / snippet targets, custom style prompt, ...). ``sound_alike``: keep a swap that sounds
+    the same as the spoken words (a repaired mishearing, see _sounds_alike)."""
     try:
-        return _repair(raw, out, vocab, abbreviations, word_map, settings_text)
+        return _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike)
     except Exception:
         log.exception("keep_words repair failed - output left unchanged")
         return out, []
 
 
-def _repair(raw, out, vocab, abbreviations, word_map, settings_text):
+def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike=True):
     if not raw or not out:
         return out, []
     abbr_rev = {}
@@ -459,7 +502,7 @@ def _repair(raw, out, vocab, abbreviations, word_map, settings_text):
     settings_words: set = set()
     for t in settings_text or []:
         settings_words.update(w for w in _canon_phrase(str(t), {}, {}) if w not in _STOP and not w.isdigit())
-    ctx = _Ctx({}, vocab_words, settings_words)
+    ctx = _Ctx({}, vocab_words, settings_words, bool(sound_alike))
     keep_case = {v.lower() for v in vocab} | {t[0].lower() for t in r.toks
                                               if t[0][:1].isupper() and not _sentence_start(raw, t[1])}
 
