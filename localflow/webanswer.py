@@ -23,14 +23,14 @@ from datetime import datetime
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
-from .cleanup import strip_think
+from .cleanup import STATUS_WORKING, strip_think
 from .websearch import Result, weather_location
 
 log = logging.getLogger(__name__)
 
 STATUS_SEARCHING = "Searching the web…"
 STATUS_READING = "Reading results…"
-STATUS_WORKING = "Working…"         # the command pill's normal label (app.py), shown again while the answer is written
+# STATUS_WORKING (cleanup): the command pill's normal label, shown again while the answer is written
 
 ROUTER_TIMEOUT_S = 10.0     # the router replies with one short line
 PAGE_BUDGET_S = 4.0         # reading the top pages; slower pages are skipped (their snippets stay)

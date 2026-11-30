@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 
 from localflow import app as app_mod  # noqa: E402
-from localflow import cleanup, hotkey as hk  # noqa: E402
+from localflow import cleanup, hotkey as hk, pycalc  # noqa: E402
 from localflow import tailnet, websearch  # noqa: E402
 from localflow import winutil as w  # noqa: E402
 from localflow.config import Config  # noqa: E402
@@ -299,7 +299,7 @@ class GatePairing(AppBase):
     def test_gate_stays_busy_until_command_inserted(self):
         a = self.app
         seen = []
-        a.cleaner.command.side_effect = lambda *x: (seen.append(a.gate.busy()), ("ok text", {"ms": 1}))[1]
+        a.cleaner.command.side_effect = lambda *x, **k: (seen.append(a.gate.busy()), ("ok text", {"ms": 1}))[1]
         self.speak("command")
         self.assertEqual(seen, [True])
         self.assertGateIdle()
@@ -318,7 +318,7 @@ class CommandFlow(AppBase):
     def test_selection_rewritten_and_inserted(self):
         a = self.app
         self.speak("command")
-        a.cleaner.command.assert_called_once_with("make it formal", "hey team hi", "notepad.exe")
+        a.cleaner.command.assert_called_once_with("make it formal", "hey team hi", "notepad.exe", on_status=mock.ANY)
         self.assertEqual(len(self.inserted), 1)
         text, kw = self.inserted[0]
         self.assertEqual(text, "Dear team, hello.")
@@ -411,7 +411,7 @@ class CommandFlow(AppBase):
     def test_no_selection_generates_at_cursor(self):
         self.capture.return_value = ("none", "")
         self.speak("command")
-        self.app.cleaner.command.assert_called_once_with("make it formal", "", "notepad.exe")
+        self.app.cleaner.command.assert_called_once_with("make it formal", "", "notepad.exe", on_status=mock.ANY)
         self.assertEqual(len(self.inserted), 1)
 
     def test_terminal_and_editor_are_generate_only(self):
@@ -493,7 +493,8 @@ class QuestionFlow(AppBase):
         self.say("Who wrote Pride and Prejudice?")
         self.speak("command")
         a.cleaner.command.assert_not_called()
-        a.cleaner.answer.assert_called_once_with("Who wrote Pride and Prejudice?", "", "notepad.exe")
+        a.cleaner.answer.assert_called_once_with("Who wrote Pride and Prejudice?", "", "notepad.exe",
+                                                 on_status=mock.ANY)
         self.capture.assert_not_called()                 # the question doesn't refer to any text
         self.assertEqual(self.inserted, [])
         self.assertEqual(a.overlay.answers, [("Who wrote Pride and Prejudice?", "Jane Austen", 4000 + 50 * 11)])
@@ -520,21 +521,23 @@ class QuestionFlow(AppBase):
     def test_ask_override_word_dropped(self):
         self.say("Ask what the capital of France is")
         self.speak("command")
-        self.app.cleaner.answer.assert_called_once_with("What the capital of France is", "", "notepad.exe")
+        self.app.cleaner.answer.assert_called_once_with("What the capital of France is", "", "notepad.exe",
+                                                        on_status=mock.ANY)
         self.assertEqual(self.app.overlay.answers[0][0], "What the capital of France is")
 
     def test_selection_captured_only_when_referenced(self):
         a = self.app
         self.say("What does this mean?")
         self.speak("command")
-        a.cleaner.answer.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe")
+        a.cleaner.answer.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe",
+                                                 on_status=mock.ANY)
         self.assertIn("on selection: 11 chars", a.history.list()[0]["raw"])
         # any other capture result: answered without the selection, never a failure
         for st in ("window", "busy", "uncertain", "none"):
             a.cleaner.answer.reset_mock()
             self.capture.return_value = (st, "")
             self.speak("command")
-            a.cleaner.answer.assert_called_once_with("What does this mean?", "", "notepad.exe")
+            a.cleaner.answer.assert_called_once_with("What does this mean?", "", "notepad.exe", on_status=mock.ANY)
         self.assertEqual(len(a.overlay.answers), 5)
         self.assertEqual(self.inserted, [])
         self.assertGateIdle()
@@ -574,7 +577,8 @@ class QuestionFlow(AppBase):
         self.say("What does this mean?")
         self.speak("command")
         a.cleaner.answer.assert_not_called()
-        a.cleaner.command.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe")
+        a.cleaner.command.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe",
+                                                  on_status=mock.ANY)
         self.assertEqual(len(self.inserted), 1)
         self.say("How many hours is it from 7:30am to 5pm?")
         self.speak("command")
@@ -608,7 +612,7 @@ class QuestionFlow(AppBase):
     def test_late_answer_not_shown_during_new_recording(self):
         a = self.app
 
-        def answer(*x):
+        def answer(*x, **k):
             a._recording = True                 # the user started another recording while the LLM worked
             return "Jane Austen", {"llm": True, "ms": 9, "reason": ""}
         a.cleaner.answer.side_effect = answer
@@ -624,7 +628,7 @@ class QuestionFlow(AppBase):
     def test_late_answer_not_shown_after_newer_recording_released(self):
         a = self.app
 
-        def answer(*x):
+        def answer(*x, **k):
             a._rec_id += 1                      # another recording started and was already released
             return "Jane Austen", {"llm": True, "ms": 9, "reason": ""}
         a.cleaner.answer.side_effect = answer
@@ -668,6 +672,163 @@ class QuestionFlow(AppBase):
         a._do_start("command")
         self.assertEqual(a._answer_until, 0.0)
         a._do_cancel("esc")
+
+
+class CalcCard(QuestionFlow):
+    """What the card, the pill and the history say about a calculation (the Cleaner is mocked; its statuses and
+    info["calc"] are tested in test_unit_calc_status)."""
+
+    def answer_with(self, text, **info):
+        self.app.cleaner.answer.return_value = (text, {"llm": True, "ms": 9, "reason": "", **info})
+
+    def test_computed_answer_is_labelled_and_noted(self):
+        a = self.app
+        self.answer_with("12 inches", python=True, calc="ok")
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
+        self.assertEqual(a.overlay.answers[0][1], "12 inches")
+        self.assertIn("[answer]  [python]", a.history.list()[0]["raw"])
+
+    def test_declined_answer_says_not_calculated(self):
+        a = self.app
+        self.answer_with("About 12 inches.", calc="declined")
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        self.assertEqual(a.overlay.labels, [pycalc.LABEL_NOT_CALCULATED])
+        raw = a.history.list()[0]["raw"]
+        self.assertIn(pycalc.NOTE_NOT_CALCULATED, raw)
+        self.assertNotIn("[python]", raw)
+
+    def test_plain_answer_keeps_the_plain_label(self):
+        a = self.app
+        self.say("Who wrote Pride and Prejudice?")
+        self.speak("command")
+        self.assertEqual(a.overlay.labels, ["Answer"])
+        raw = a.history.list()[0]["raw"]
+        self.assertNotIn(pycalc.NOTE_NOT_CALCULATED, raw)
+        self.assertNotIn(pycalc.NOTE_EXACT, raw)
+
+    def test_exact_local_answer_is_labelled_calculated(self):
+        a = self.app
+        self.say("How many hours is it from 7:30am to 5pm?")
+        self.speak("command")
+        a.cleaner.answer.assert_not_called()
+        self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
+        self.assertIn(pycalc.NOTE_EXACT, a.history.list()[0]["raw"])
+
+    def test_failed_calculation_shows_an_error_never_a_number(self):
+        a = self.app
+        a.cleaner.answer.return_value = ("", {"llm": False, "ms": 0, "reason": pycalc.REASON_FAILED, "calc": "failed"})
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        self.assertIn(("error", "Couldn't answer: " + pycalc.REASON_FAILED), a.overlay.calls)
+        self.assertEqual(getattr(a.overlay, "answers", []), [])
+        self.assertEqual(a.last_text, "")
+        self.assertGateIdle()
+
+    def test_pill_shows_the_calculator_statuses_in_order(self):
+        a = self.app
+
+        def answer(*x, **k):
+            k["on_status"](pycalc.STATUS_WRITING)
+            k["on_status"](pycalc.STATUS_RETRY)
+            k["on_status"](pycalc.STATUS_RUNNING)
+            return "12 inches", {"llm": True, "ms": 9, "reason": "", "python": True, "calc": "ok"}
+        a.cleaner.answer.side_effect = answer
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        seen = [c for c in a.overlay.calls if c[0] in ("processing", "answer")]
+        self.assertEqual(seen[-4:], [("processing", pycalc.STATUS_WRITING), ("processing", pycalc.STATUS_RETRY),
+                                     ("processing", pycalc.STATUS_RUNNING), ("answer", "12 inches")])
+
+    def test_statuses_from_a_late_job_never_cover_a_new_recording(self):
+        a = self.app
+
+        def answer(*x, **k):
+            a._rec_id += 1                      # another recording started meanwhile
+            k["on_status"](pycalc.STATUS_WRITING)
+            return "12 inches", {"llm": True, "ms": 9, "reason": "", "python": True, "calc": "ok"}
+        a.cleaner.answer.side_effect = answer
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        self.assertNotIn(("processing", pycalc.STATUS_WRITING), a.overlay.calls)
+
+    def test_calculation_without_a_question_word_gets_the_card(self):
+        a = self.app
+        self.answer_with("$36.75 each", python=True, calc="ok")
+        self.say("If I split 147 dollars four ways how much does each person pay")
+        self.speak("command")
+        a.cleaner.command.assert_not_called()
+        a.cleaner.answer.assert_called_once_with("If I split 147 dollars four ways how much does each person pay", "",
+                                                 "notepad.exe", on_status=mock.ANY)
+        self.assertEqual(self.inserted, [])
+        self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
+
+    def test_bare_conversion_is_still_typed(self):
+        a = self.app
+        a.cleaner.command.return_value = ("6.21 mi", {"llm": True, "ms": 7, "reason": "", "python": True, "calc": "ok"})
+        self.say("convert 10 kilometers to miles")
+        self.speak("command")
+        a.cleaner.answer.assert_not_called()
+        self.assertEqual(self.inserted[0][0], "6.21 mi")
+        self.assertIn("[python]", a.history.list()[0]["raw"])
+
+    def test_typed_command_marks_a_declined_calculation(self):
+        a = self.app
+        statuses = []
+
+        def command(*x, **k):
+            k["on_status"](pycalc.STATUS_WRITING)
+            statuses.append(pycalc.STATUS_WRITING)
+            return "about 6 miles", {"llm": True, "ms": 7, "reason": "", "calc": "declined"}
+        a.cleaner.command.side_effect = command
+        self.say("convert 10 kilometers to miles")
+        self.speak("command")
+        self.assertIn(("processing", pycalc.STATUS_WRITING), a.overlay.calls)
+        self.assertIn(pycalc.NOTE_NOT_CALCULATED, a.history.list()[0]["raw"])
+        self.assertEqual(a.overlay.calls[-1], ("info", pycalc.TYPED_NOT_CALCULATED))   # no card: the pill says it
+
+    def test_typed_computed_result_just_hides_the_pill(self):
+        a = self.app
+        a.cleaner.command.return_value = ("6.21 mi", {"llm": True, "ms": 7, "reason": "", "python": True, "calc": "ok"})
+        self.say("convert 10 kilometers to miles")
+        self.speak("command")
+        self.assertEqual(a.overlay.calls[-1], ("hidden", ""))
+
+    def test_searched_answer_after_a_decline_names_the_sites(self):
+        a = self.app
+        a.cfg.set("command_mode.web_search", True, save=False)
+
+        def answer(q, sel, exe, web=None, on_status=None):
+            web.searched, web.provider, web.domains = True, "searxng", ["nfl.com"]
+            return "about 12 inches", {"llm": True, "ms": 9, "reason": "", "calc": "declined"}
+        a.cleaner.answer.side_effect = answer
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        self.assertEqual(a.overlay.labels, ["Answer · nfl.com"])     # a web answer: its sources, not the calc label
+        raw = a.history.list()[0]["raw"]
+        self.assertIn("[answer, web: searxng]", raw)
+        self.assertIn(pycalc.NOTE_NOT_CALCULATED, raw)
+
+    def test_spoken_answers_get_the_same_label(self):
+        a = self.app
+        self.answer_with("12 inches", python=True, calc="ok")
+        with mock.patch.object(a, "_speak_answer", return_value=3.0) as sp:
+            self.say("How many inches in a foot?")
+            self.speak("command")
+        sp.assert_called_once()
+        self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
+        self.assertEqual(a.overlay.answers[0][2], 5000)                 # kept up while it is read out
+
+    def test_web_on_computed_answer_keeps_the_calculated_label(self):
+        a = self.app
+        a.cfg.set("command_mode.web_search", True, save=False)
+        self.answer_with("12 inches", python=True, calc="ok")      # the calculator answered: no search ran
+        self.say("How many inches in a foot?")
+        self.speak("command")
+        self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
+        self.assertIn("web", a.cleaner.answer.call_args.kwargs)
 
 
 # ============================================================================ history stats + retention
@@ -804,7 +965,7 @@ class WebQuestionFlow(AppBase):
         self.assertEqual([c.args for c in a.cleaner.answer.call_args_list],
                          [("Who won the game last night?", "", "notepad.exe"),
                           ("What is the latest Python version?", "", "notepad.exe")])
-        self.assertTrue(all(not c.kwargs for c in a.cleaner.answer.call_args_list))
+        self.assertTrue(all("web" not in c.kwargs for c in a.cleaner.answer.call_args_list))
         a.cleaner.command.assert_called_once()
         self.assertNotIn(("processing", twa.wa.STATUS_SEARCHING), a.overlay.calls)
 
@@ -841,7 +1002,8 @@ class WebQuestionFlow(AppBase):
         a.cleaner.answer.reset_mock()
         self.say("No web, who wrote Pride and Prejudice?")       # forbidden: today's answer from memory
         self.speak("command")
-        a.cleaner.answer.assert_called_once_with("who wrote Pride and Prejudice?", "", "notepad.exe")
+        a.cleaner.answer.assert_called_once_with("who wrote Pride and Prejudice?", "", "notepad.exe",
+                                                 on_status=mock.ANY)
         self.say("No web, what's 15% of 240?")
         self.speak("command")
         self.assertEqual(a.overlay.answers[-1][1], "36")
@@ -854,10 +1016,12 @@ class WebQuestionFlow(AppBase):
         self.web_on()
         self.say("What does this mean?")
         self.speak("command")
-        a.cleaner.answer.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe")
+        a.cleaner.answer.assert_called_once_with("What does this mean?", "hey team hi", "notepad.exe",
+                                                 on_status=mock.ANY)
         self.say("Search this paragraph for typos")               # about the selection: stays a command
         self.speak("command")
-        a.cleaner.command.assert_called_once_with("Search this paragraph for typos", "hey team hi", "notepad.exe")
+        a.cleaner.command.assert_called_once_with("Search this paragraph for typos", "hey team hi", "notepad.exe",
+                                                  on_status=mock.ANY)
         self.assertEqual(a.cleaner.answer.call_count, 1)
 
     def test_searcher_follows_the_settings(self):

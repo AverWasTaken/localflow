@@ -300,6 +300,11 @@ class Helpers(unittest.TestCase):
         self.assertEqual(pycalc.run_code("def convert(v, a, b):\n    return v\nprint(convert(1, 'ft', 'in'))"),
                          (True, "12"))     # the script's placeholder convert() is dropped
 
+    def test_data_rate_units(self):
+        self.assertEqual(pycalc.run_code("print(convert(4, 'GB', 'megabits') / 50)"), (True, "640"))
+        self.assertEqual(pycalc.run_code("print(convert(1, 'gigabit', 'mbit'))"), (True, "1000"))
+        self.assertEqual(pycalc.run_code("print(convert(8, 'kilobits', 'bytes'))"), (True, "1000"))
+
     def test_round_noise(self):
         self.assertEqual(pycalc.round_noise("5 ft 10.866141732283467 in, 0.30000000000000004, 3.14159"),
                          "5 ft 10.87 in, 0.3, 3.14159")
@@ -396,7 +401,7 @@ class CleanerCalc(unittest.TestCase):
     def test_two_failures_insert_nothing_and_never_fall_back(self):
         c = self.make([PY("print(1 / 0)"), "it is 12 inches"])
         out, info = c.command("convert one foot to inches", "", "x")
-        self.assertEqual((out, info["reason"]), ("", "couldn't calculate"))
+        self.assertEqual((out, info["reason"]), ("", pycalc.REASON_FAILED))
         self.assertEqual(len(self.bodies), 2)          # no third request: no mental-maths fallback
         self.assertFalse(info.get("python"))
 

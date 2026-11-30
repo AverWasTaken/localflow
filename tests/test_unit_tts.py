@@ -794,7 +794,7 @@ class AppWiring(tc.AppBase if _APP_OK else unittest.TestCase):
     def test_not_spoken_when_newer_recording_started(self):
         a = self.app
 
-        def answer(*x):
+        def answer(*x, **k):
             a._rec_id += 1
             return "Jane Austen", {"llm": True, "ms": 9, "reason": ""}
         a.cleaner.answer.side_effect = answer

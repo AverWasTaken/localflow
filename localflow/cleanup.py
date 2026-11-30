@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import requests
 
@@ -20,6 +20,45 @@ from . import ask, keepwords, modeldl, pycalc, styles, textproc
 from .paths import PROJECT_DIR, DATA_DIR, MODELS_DIR
 
 log = logging.getLogger(__name__)
+
+STATUS_WORKING = "Working…"     # the command pill's normal label (app.py), shown again after a calculator status
+
+
+def _status(on_status: Optional[Callable[[str], None]], text: str) -> None:
+    """Pill status callback (commands / answers); never lets a UI error fail the request."""
+    if on_status is None:
+        return
+    try:
+        on_status(text)
+    except Exception:
+        log.debug("status callback failed", exc_info=True)
+
+
+class _DelayedStatus:
+    """Shows ``text`` through ``on_status`` only if not cancelled within ``delay`` seconds, so a step that is over
+    in a blink doesn't flash a status. After cancel() returns the status can no longer appear."""
+
+    def __init__(self, on_status: Optional[Callable[[str], None]], text: str, delay: float):
+        self._lock = threading.Lock()
+        self._done = on_status is None
+        self._timer = None
+        if not self._done:
+            self._on_status, self._text = on_status, text
+            self._timer = threading.Timer(delay, self._fire)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _fire(self) -> None:
+        with self._lock:
+            if not self._done:
+                self._done = True
+                _status(self._on_status, self._text)
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._done = True
+        if self._timer is not None:
+            self._timer.cancel()
 
 RETRY_AFTER_FAILURE_S = 60.0   # don't respawn a llama-server that just failed to start on every dictation
 RESTART_TIMEOUT_S = 130.0      # Cleaner.restart(): how long to wait for the new model to come up
@@ -668,6 +707,18 @@ def _copied_shot(request: str, code: str) -> bool:
     return False
 
 
+# numbers from the example requests a script may only use when the request has them too: "a dozen eggs at 30 cents
+# each" once came back as print(84 * 0.30), the 84 dollars of the tip example (small numbers like 2 or 5 are too
+# common to tell)
+_SHOT_NUMBERS = frozenset(float(m) for u, _a in CALC_SHOTS for m in re.findall(r"\d+(?:\.\d+)?", u)
+                          if float(m) >= 20)
+
+
+def _borrowed_numbers(request: str, code: str) -> list[float]:
+    """Numbers the script took from the few-shot examples instead of the request."""
+    return [v for v in pycalc.numbers_not_in_request(request, code) if v in _SHOT_NUMBERS]
+
+
 def calc_fence(code: str) -> str:
     """``code`` as the fenced block the calculator replies with (the retry turn shows the model its own script)."""
     return _PY.format(code.strip("\n"))
@@ -1183,10 +1234,12 @@ class Cleaner:
         return (not selection and bool(self.cfg.get("command_mode.run_python", True))
                 and pycalc.looks_like_calc(request, insert=insert) and pycalc.available())
 
-    def _calc(self, request: str, info: dict) -> Optional[str]:
+    def _calc(self, request: str, info: dict, on_status: Optional[Callable[[str], None]] = None) -> Optional[str]:
         """Answer a calculation with a model-written Python script. The script's printed output on success; None
         when the model says it is not a calculation (the caller takes its normal path); "" when it can't be done
-        (info["reason"] = "couldn't calculate"; never falls back to a mental-maths answer). Request errors raise."""
+        (info["reason"] = pycalc.REASON_FAILED; never falls back to a mental-maths answer). Request errors raise.
+        info["calc"] says what happened: "ok", "declined" (None returned) or "failed". ``on_status`` gets the pill
+        texts: writing the script, running it (only when that takes longer than pycalc.RUNNING_DELAY_S), fixing it."""
         s = self.server
         deadline = time.perf_counter() + float(self.cfg.get("command_mode.timeout_s", 30.0))
         py_timeout = float(self.cfg.get("command_mode.python_timeout_s", 5.0))
@@ -1198,6 +1251,7 @@ class Cleaner:
                 if attempt == 1:
                     return None     # can't even ask (no room in the context): the normal path reports it
                 break
+            _status(on_status, pycalc.STATUS_WRITING if attempt == 1 else pycalc.STATUS_RETRY)
             left = deadline - time.perf_counter()
             if left < 1.0:
                 err = err or "out of time"
@@ -1209,6 +1263,7 @@ class Cleaner:
             reply = strip_think((choice.get("message") or {}).get("content") or "")
             if attempt == 1 and pycalc.is_no_calc(reply):
                 log.info("calc: the model says %r is not a calculation - normal path", request[:80])
+                info["calc"] = "declined"
                 return None
             # cut off at the token limit: a code block it finished before rambling on still counts
             code = pycalc.extract_code(reply, closed_only=info["finish"] == "length")
@@ -1218,6 +1273,7 @@ class Cleaner:
                 # see a calculation here - normal path
                 log.info("calc: %s for %r - normal path", "no script" if code is None else "copied an example",
                          request[:80])
+                info["calc"] = "declined"
                 return None
             if code is None and info["finish"] == "length":
                 err = "the script was cut off"
@@ -1225,24 +1281,33 @@ class Cleaner:
                 err = "reply was not a Python code block"
             elif copied:
                 err = "that is the example script, not one for this request"
+            elif _borrowed_numbers(request, code):
+                err = (f"it uses {pycalc.tidy_output(repr(_borrowed_numbers(request, code)[0]))}, which is not in the "
+                       "request; use only the numbers the user said")
             else:
                 log.info("calc script (attempt %d) for %r:\n%s", attempt, request[:80], code)
                 left = deadline - time.perf_counter()
-                ok, out = pycalc.run_code(code, max(0.5, min(py_timeout, left)))
+                running = _DelayedStatus(on_status, pycalc.STATUS_RUNNING, pycalc.RUNNING_DELAY_S)
+                try:
+                    ok, out = pycalc.run_code(code, max(0.5, min(py_timeout, left)))
+                finally:
+                    running.cancel()
                 if ok:
                     out = pycalc.round_noise(out, request)
-                    info.update(llm=True, python=True, code=code)
+                    info.update(llm=True, python=True, code=code, calc="ok")
                     log.info("calc result: %r", out[:200])
                     return out
                 err = out
             log.warning("calc attempt %d failed: %s", attempt, err)
             # show it only its code (not any rambling after it) with the error
             retry = (calc_fence(code) if code is not None else reply, err)
-        info["reason"] = "couldn't calculate"
+        info["reason"] = pycalc.REASON_FAILED
         info["calc_error"] = err
+        info["calc"] = "failed"
         return ""
 
-    def command(self, instruction: str, selection: str = "", app_name: str = "") -> tuple[str, dict]:
+    def command(self, instruction: str, selection: str = "", app_name: str = "",
+                on_status: Optional[Callable[[str], None]] = None) -> tuple[str, dict]:
         """Command mode: perform the spoken ``instruction`` on ``selection`` (or write what it asks for when the
         selection is empty). Returns (text, info); text is "" on ANY failure (not ready, error, timeout, empty or
         cut-off output) and info["reason"] says why. Never raises. No length guard (a command may change length)."""
@@ -1250,14 +1315,17 @@ class Cleaner:
         t0 = time.perf_counter()
         s = self.server
         proc = s.proc
+        reset = None
         try:
             if not self._await_server(info):
                 return "", info
             proc = s.proc
             if self.wants_calc(instruction, selection, insert=True):
-                out = self._calc(instruction, info)
+                out = self._calc(instruction, info, on_status)
                 if out is not None:
                     return out, info
+                # declined: the normal command request; "Working…" again only if that takes a moment
+                reset = _DelayedStatus(on_status, STATUS_WORKING, pycalc.MIN_STATUS_S)
             body, timeout, why = self.command_request(instruction, selection, app_name)
             if body is None:
                 info["reason"] = why
@@ -1293,31 +1361,43 @@ class Cleaner:
                 self._recover(proc)
             return "", info
         finally:
+            if reset is not None:
+                reset.cancel()
             info["ms"] = int((time.perf_counter() - t0) * 1000)
 
     def answer(self, question: str, selection: str = "", app_name: str = "",
-               now: Optional[datetime.datetime] = None, web=None) -> tuple[str, dict]:
+               now: Optional[datetime.datetime] = None, web=None,
+               on_status: Optional[Callable[[str], None]] = None) -> tuple[str, dict]:
         """Command mode question: a short answer for the overlay card (never inserted). Same contract as command():
         (text, info), text "" on ANY failure with info["reason"] saying why. Never raises.
 
         ``web`` (webanswer.WebQuestion, command_mode.web_search on): after the calculator found nothing (a forced
         search skips it), it may supply an answer request carrying web <sources>; when it doesn't (no search needed,
-        or any search failure) the normal answer from memory is sent, within what is left of the time budget."""
+        or any search failure) the normal answer from memory is sent, within what is left of the time budget.
+        ``on_status`` gets the calculator's pill texts (see _calc); info["calc"] says whether it ran."""
         info = {"llm": False, "ms": 0, "reason": "", "finish": ""}
         t0 = time.perf_counter()
         s = self.server
         proc = s.proc
+        reset = None
         try:
             if not self._await_server(info):
                 return "", info
             proc = s.proc
             if not (web is not None and web.forced) and self.wants_calc(question, selection):
-                out = self._calc(question, info)
+                out = self._calc(question, info, on_status)
                 if out is not None:
                     return " ".join(ln.strip() for ln in out.splitlines() if ln.strip()), info   # one line for the card
+                # declined: the router / normal answer request; "Working…" again only if that takes a moment
+                # (a web search shows its own statuses instead)
+                if web is None:
+                    reset = _DelayedStatus(on_status, STATUS_WORKING, pycalc.MIN_STATUS_S)
             body = None
             if web is not None:
                 body, timeout = web.request(question, info, now)    # never raises; None = answer from memory
+                if body is None and info.get("calc") == "declined" and reset is None:
+                    # no search after a decline: "Writing code…" may still be up (the web only resets what it showed)
+                    reset = _DelayedStatus(on_status, STATUS_WORKING, pycalc.MIN_STATUS_S)
             if body is None:
                 body, timeout, why = self.answer_request(question, selection, app_name, now)
                 if body is None:
@@ -1349,4 +1429,6 @@ class Cleaner:
                 self._recover(proc)
             return "", info
         finally:
+            if reset is not None:
+                reset.cancel()
             info["ms"] = int((time.perf_counter() - t0) * 1000)

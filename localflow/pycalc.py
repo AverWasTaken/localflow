@@ -66,6 +66,20 @@ _FENCE_CODE_RE = re.compile(r"```[ \t]*(?:python3?|py)?[ \t]*\r?\n(.*?)(?:```|\Z
 _CLOSED_FENCE_RE = re.compile(r"```[ \t]*(?:python3?|py)?[ \t]*\r?\n(.*?)```", re.S | re.I)
 NO_CALC = "NO_CALC"
 
+# pill texts while a calculation runs (Cleaner._calc -> on_status) and the card labels / history notes that say
+# whether an answer was computed
+STATUS_WRITING = "Writing code…"        # the model writes the script
+STATUS_RUNNING = "Running code…"        # the script runs (shown only when it takes longer than RUNNING_DELAY_S)
+STATUS_RETRY = "Fixing code…"           # the first script failed; the model writes a fixed one
+RUNNING_DELAY_S = 0.3
+MIN_STATUS_S = 0.4      # after a decline "Working…" comes back only if "Writing code…" was up this long (no flash)
+LABEL_CALCULATED = "Answer · Calculated"            # computed by a script or exactly (ask.quick_answer)
+LABEL_NOT_CALCULATED = "Answer · Not calculated"    # the calculator was tried, the model answered from memory
+TYPED_NOT_CALCULATED = "Typed · Not calculated"    # pill after a typed command the calculator declined
+NOTE_EXACT = "[local calc]"
+NOTE_NOT_CALCULATED = "[no calc]"
+REASON_FAILED = "calculation failed"     # both scripts failed: nothing is shown (never a guessed number)
+
 
 def is_no_calc(reply: str) -> bool:
     """The model said the request is not a calculation."""
@@ -196,6 +210,12 @@ _DIGITS_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
 
 def request_has_numbers(request: str, code: str) -> bool:
     """Every number the script uses (round()'s digits aside) is written in the request; 0.15 counts as 15%."""
+    return numbers_not_in_request(request, code) == []
+
+
+def numbers_not_in_request(request: str, code: str) -> list[float]:
+    """The numbers the script uses (round()'s digits aside) that are not written in the request (0.15 counts as
+    15%); [nan] when the script doesn't parse."""
     want = set()
     for m in _DIGITS_RE.findall(request or ""):
         try:
@@ -205,16 +225,17 @@ def request_has_numbers(request: str, code: str) -> bool:
     try:
         tree = ast.parse(code)
     except SyntaxError:
-        return False
+        return [float("nan")]       # not checkable: never equal to a number (running it reports the error)
     skip = {id(n.args[1]) for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
             and n.func.id == "round" and len(n.args) > 1}
+    out = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool) \
                 and id(n) not in skip:
             v = float(n.value)
             if not any(abs(v - w) < 1e-9 or abs(v * 100 - w) < 1e-7 for w in want):
-                return False
-    return True
+                out.append(v)
+    return out
 
 
 def same_script(a: str, b: str) -> bool:
@@ -381,6 +402,9 @@ def _unit_table():
     add("time", 3153600000.0, "century", "centuries")
     # data (bytes)
     add("data", 0.125, "bit")
+    add("data", 125.0, "kbit", "kilobit")         # data rates: a size in megabits / megabits per second
+    add("data", 125000.0, "mbit", "megabit")
+    add("data", 1.25e8, "gbit", "gigabit")
     add("data", 1.0, "b", "byte")
     add("data", 1e3, "kb", "kilobyte")
     add("data", 1e6, "mb", "megabyte")
@@ -845,6 +869,17 @@ _ARITH_RE = re.compile(
     r"|\b(?:square root|cube root|sqrt|factorial|log(?:arithm)?|natural log|sine|cosine|tangent|sin|cos|tan|"
     r"average|mean|median|sum|product|total|half|double|triple|a third|a quarter)\s+(?:of\s+)?" + _NUM_STRICT +
     r"(?!\w)"
+    # statistics over a spoken list: at least two numbers ("the mode of 2 player games" is not one)
+    r"|\b(?:mode|range|variance|standard deviation|std dev)\s+of\s+" + _NUM_STRICT + r"(?:\s*,\s*|\s+and\s+)" +
+    _NUM_STRICT + r"(?!\w)"
+    # "what percent of 80 is 18", "what percentage is 18 of 80", "percent change from 40 to 50": two numbers in
+    # that shape ("the percent change in inflation in 2022" needs live data)
+    r"|\b(?:what|which)\s+(?:percent|percentage)\s+(?:of\s+)?" + _NUM_STRICT + r"\s+(?:is|are)\s+" +
+    _NUM_STRICT + r"(?!\w)"
+    r"|\b(?:what|which)\s+(?:percent|percentage)\s+(?:is|of)\s+" + _NUM_STRICT + r"\s+(?:of|out of|from)\s+" +
+    _NUM_STRICT + r"(?!\w)"
+    r"|\bpercent(?:age)?\s+(?:change|increase|decrease|difference)\s+(?:from|between)\s+" + _NUM_STRICT +
+    r"\s+(?:to|and)\s+" + _NUM_STRICT + r"(?!\w)"
     r"|(?<![\w.])" + _NUM_STRICT + r"\s+(?:squared|cubed|factorial)\b"
     r"|\b(?:calculate|compute|work out)\s+" + _NUM_STRICT + r"(?!\w)"
     r"|\badd\s+" + _NUM_STRICT + r"\s+(?:and|to|plus)\s+" + _NUM_STRICT + r"(?!\w)"
@@ -862,8 +897,8 @@ _DATE_CALC_RE = re.compile(
     r"(?:now|today|tomorrow|yesterday|\w+day\b|" + _MONTHS + r")"
     , re.I)
 _UNIT_PAIR_RE = re.compile(
-    r"\bhow (?:many|much)\s+(?:" + _UNITS + r")\b.*\b(?:in|are in|is in|make|per|equal|for)\b.*\b(?:" + _UNITS +
-    r"|" + _NUM_STRICT + r")\b"
+    r"\bhow (?:many|much)\s+(?:" + _UNITS + r")\b.*\b(?:in|are in|is in|is|are|equals?|make|per|for)\b.*"
+    r"\b(?:" + _UNITS + r"|" + _NUM_STRICT + r")\b"
     r"|\b(?:convert|change|turn)\b.*\b(?:" + _UNITS + r")\b.*\b(?:to|into|in)\b\s+(?:" + _UNITS + r")\b", re.I)
 # code-writing requests: the user wants the code itself, not its result
 _CODE_RE = re.compile(
@@ -932,6 +967,21 @@ def looks_like_calc(text: str, insert: bool = False) -> bool:
     if _currency_kinds(s) >= 2:         # currency exchange needs live rates a script doesn't have
         return False
     return bool(_QUANTITY_RE.search(s) or _ARITH_RE.search(s) or _DATE_CALC_RE.search(s) or _UNIT_PAIR_RE.search(s))
+
+
+# a spoken calculation without a leading question word ("if I split 147 dollars four ways how much does each person
+# pay", "I ran 5 km in 27 minutes what was my pace per mile"): a question clause later in the sentence
+_ASKS_RE = re.compile(r"\b(?:how (?:much|many|long|far|fast|old|big|heavy|tall)|what(?:'s| is| was| will| would| are| "
+                      r"were| does| do)|whats|which is)\b", re.I)
+
+
+def calc_question(text: str) -> bool:
+    """A command that is really a calculation question: it passes the pre-gate, asks for a result somewhere in the
+    sentence, and is not shaped like a calculation whose result is typed at the cursor ("convert 10 km to miles"
+    keeps that path). Such a request goes to the answer card instead of the normal command path, which would type a
+    number the model worked out in its head."""
+    s = " ".join((text or "").replace("’", "'").split())
+    return bool(_ASKS_RE.search(s)) and looks_like_calc(s) and not looks_like_calc(s, insert=True)
 
 
 # numbers with 7+ decimals are float noise (0.30000000000000004, 10.866141732283467) unless precision was asked for

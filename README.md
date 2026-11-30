@@ -46,7 +46,8 @@ Inspired by Wispr Flow. Not affiliated.
 - Command mode: hold Ctrl+Win and say an instruction ("make this more formal", "translate to German"). With text
   selected it rewrites the selection, otherwise it writes the answer at the cursor. Ask a question the same way
   ("how many hours is it from 7:30am to 5pm?", "what does this mean?") and the answer shows in a small card under the
-  bar instead of being typed (time spans and simple math are worked out exactly; Settings > Command mode turns it off).
+  bar instead of being typed (time spans and simple math are worked out exactly, and number, unit and date questions
+  are computed by a small Python script, see [Calculations](#calculations); Settings > Command mode turns it off).
   With an NVIDIA GPU the answer is also read aloud (Qwen3-TTS 0.6B, voice Ryan by default, at most ~30 s; it stops
   when you start a new recording, so tap the dictation keys to silence it). Settings > Command mode > "Speak answers".
   It keeps about 2.6 GB of GPU memory while LocalFlow runs (none in game mode or while paused) and needs the optional
@@ -346,6 +347,31 @@ Tray: "Game mode (auto)" toggles `game_mode.enabled`; Settings > General > "Game
 turns teal while game mode is on. Config: `enabled`, `processes`, `poll_s` (3), `exit_grace_s` (10), `while_active`.
 Changing `stt.*` settings during a game is applied when the game closes.
 
+## Calculations
+
+In command mode, a question about numbers, units, dates or statistics ("what's a 20% tip on 63.50?", "how many
+minutes is 3.5 hours?", "what's the average of 12, 15, 19 and 22?") is worked out by a short Python script that the
+local AI writes. LocalFlow runs the script in a locked-down Python (math, date and statistics modules only, no file
+or network access, 5 s limit, 256 MB memory) and shows the printed result. Plain arithmetic and time spans ("how many
+hours is it from 7:30am to 5pm?") are computed exactly without the AI.
+
+While it works, the pill shows "Writing code…", then "Running code…" if the script takes more than 0.3 s, and
+"Fixing code…" if the first script failed and the AI writes a fixed one. The pill above the card says
+"Answer · Calculated" for a computed result, or "Answer · Not calculated" when the AI decided it was not a
+calculation and answered from its own knowledge (check those numbers yourself). If both scripts fail, nothing is
+guessed: you get "Couldn't answer: calculation failed".
+
+- Questions that need live data (exchange rates, stock prices, the time in another city) are not calculated; with
+  [web search](#web-search-for-questions) on they are looked up instead. A computed answer never searches.
+- A question asked with text selected never runs code.
+- A command that is not a question ("convert 10 km to miles") types the computed result at the cursor instead of
+  showing a card. A calculation asked without a question word ("if I split 147 dollars four ways, how much does
+  each person pay") still gets the card.
+- History entries are marked `[python]` for a script result, `[local calc]` for an exact local answer and
+  `[no calc]` when the calculator was tried but the AI answered from memory.
+- Config keys in `command_mode`: `run_python` (true), `python_timeout_s` (5.0), `calc_max_tokens` (400).
+  `scripts\calc_eval.py` checks a set of test questions against the running local model.
+
 ## Web search for questions
 
 Off by default. Turn it on in Settings > General > Command mode > **Search the web for questions** (or
@@ -523,9 +549,10 @@ bin/uv/              pinned uv, downloaded by install.ps1; python/ holds the Pyt
 models/              LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf (default cleanup model), downloaded by install.ps1 or by
                      the app on first start (localflow/modeldl.py); any other .gguf you add (e.g. Qwen3.5-4B, -WithQwen)
 scripts/             register-task.ps1 (startup task), stop.ps1, launch.pyw (Start Menu entry), lfcommon.ps1
+                     calc_eval.py (calculator check against the running local model)
 installer/           LocalFlow.iss (Inno Setup script) and build.ps1 -> dist/LocalFlow-Setup-<version>.exe
 tests/               test_unit_*.py (offline), test_cleanup.py, test_e2e.py, bench_streaming.py, gen_bench_corpus.py,
-                     test_hotkey_integration.py (drives real keys!), gen_speech.ps1
+                     test_hotkey_integration.py (drives real keys!), gen_speech.ps1, calc_questions.py
 docs/assets/         logo and README artwork
 ```
 

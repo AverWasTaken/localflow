@@ -170,7 +170,7 @@ class Flow(unittest.TestCase):
     def test_calc_runs_before_the_router(self):
         c = self.make([])
         c.wants_calc.return_value = True
-        c._calc.side_effect = lambda q, info: (info.update(python=True), "8.05 km")[1]
+        c._calc.side_effect = lambda q, info, *a: (info.update(python=True), "8.05 km")[1]
         out, info = self.ask(c, "convert 5 miles to km")
         self.assertEqual((out, info.get("python")), ("8.05 km", True))
         self.assertEqual((self.bodies, self.search.queries, self.statuses), ([], [], []))
