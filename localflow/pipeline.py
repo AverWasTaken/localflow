@@ -1,4 +1,5 @@
-"""The dictation pipeline: audio -> STT -> dictionary/snippets -> AI cleanup -> insertion -> history.
+"""The dictation pipeline: audio -> STT -> (Parakeet: sounds-like dictionary step) -> dictionary/snippets -> AI cleanup
+-> insertion -> history.
 
 Qt-free so it can be exercised from tests and scripts.
 """
@@ -10,7 +11,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import styles, textproc
+from . import soundslike, styles, textproc
 from .audioutil import normalize, peak_window_rms   # noqa: F401  (re-exported for older callers/tests)
 from .cleanup import Cleaner
 from .history import History
@@ -85,7 +86,8 @@ class Pipeline:
                 return r
             raw = res.text.strip()
             r["raw"] = raw
-            raw_fixed = textproc.apply_replacements(raw, dic.get("replacements", {}))
+            heard = soundslike.apply_for(self.stt, raw, words)     # Parakeet: dictionary words matched by sound
+            raw_fixed = textproc.apply_replacements(heard, dic.get("replacements", {}))
             whole = textproc.match_snippet_whole(raw_fixed, snippets)
             if whole is not None:
                 text, info = whole, {"llm": False, "ms": 0, "reason": "snippet"}

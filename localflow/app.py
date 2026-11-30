@@ -13,7 +13,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap, QBrush, QPen
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
 
-from . import __version__, ask, autostart, fieldprobe, modeldl, sounds, styles, webanswer, winutil
+from . import (__version__, ask, autostart, fieldprobe, modeldl, parakeet, sounds, soundslike, styles, sttmodels,
+               webanswer, winutil)
 from .audio import AudioInput, default_input_name, input_device_names
 from .audioutil import normalize, peak_window_rms
 from .autocomplete import Autocomplete
@@ -31,7 +32,7 @@ from .overlay import ANSWER_LABEL, Overlay
 from .paths import LOG_PATH, MODELS_DIR
 from .pipeline import Pipeline
 from .streaming import StreamSession
-from .stt import ModelUnloaded, Transcriber
+from .stt import ModelUnloaded, Transcriber, configured_engine
 from .tts import TtsManager
 from .uifmt import fmt_chord
 from .websearch import WebSearch
@@ -173,6 +174,11 @@ class LocalFlowApp:
         self._status = "Starting..."
         self._ready = False
         self._fail_status = ""          # tray text of a failed speech-model load ("" = none); kept until a load works
+        # speech model switch (Settings / tray): {"engine", "model", "label", "old", "phase", "done", "total",
+        # "cancel"} while it runs, else None. _switch_result: (ok, message) of the last one, for Settings.
+        self._switch: Optional[dict] = None
+        self._switch_lock = threading.Lock()
+        self._switch_result: tuple[bool, str] = (True, "")
         self._loading_msg = ""          # set while a model (re)load shows the "loading" pill; "" = none showing
         self.last_result: dict = {}
         self.last_text = ""            # last successfully inserted non-empty text (dictation or command) or answer
@@ -673,7 +679,7 @@ class LocalFlowApp:
                 return
             words = [x for x in (cfg.get("dictionary", {}) or {}).get("words", []) if str(x).strip()]
             res = self.stt.transcribe(normalize(audio), hotwords=words)
-            instruction = (res.text or "").strip()
+            instruction = soundslike.apply_for(self.stt, (res.text or "").strip(), words)
             if not instruction:
                 log.info("command discarded: %s", res.dropped or "empty transcript")
                 self._job_ov(rid, "info", "No command heard")
@@ -1163,8 +1169,15 @@ class LocalFlowApp:
                     self._missing_download(self.cfg.get("cleanup.model_path", "")) is not None
                 if not downloading:
                     self.cleaner.start()
-                self._show_loading("Loading speech model...")
-                self.stt.load()
+                self._show_loading("Loading speech model...", self._speech_tray("Loading speech model..."))
+                try:
+                    self.stt.load()
+                except Exception as e:
+                    log.exception("speech model failed to load")
+                    self._fail_status = self._speech_fail_text(e)
+                    self._set_status(self._fail_status, "error")
+                    self._end_loading("error", self._fail_status, force=True)
+                    return
                 try:   # load the VAD used for chunked transcription now, not on the first long dictation
                     from faster_whisper.vad import get_vad_model
                     get_vad_model()
@@ -1200,8 +1213,11 @@ class LocalFlowApp:
         if self.cfg.get("game_mode.while_active", "off") != "cpu":
             return
         try:
-            self.stt.load(strict=True, device="cpu", compute="int8",
-                          name=self.cfg.get("stt.cpu_fallback_model", "small.en"), cpu_threads=4)
+            if configured_engine(self.cfg) == "parakeet":     # the same Parakeet files on the CPU provider
+                self.stt.load(strict=True, device="cpu", cpu_threads=4, engine="parakeet")
+            else:
+                self.stt.load(strict=True, device="cpu", compute="int8",
+                              name=self.cfg.get("stt.cpu_fallback_model", "small.en"), cpu_threads=4)
         except Exception:
             log.exception("game mode: CPU speech model failed to load - dictation stays off")
 
@@ -1305,7 +1321,7 @@ class LocalFlowApp:
             return (self._fail_status, "error") if self._fail_status else ("Loading speech model...", "busy")
         self._fail_status = ""
         where = "GPU" if self.stt.device == "cuda" else ("CPU (fallback)" if self._cpu_fallback() else "CPU")
-        model, mic = getattr(self.stt, "model_name", "?"), getattr(self.audio, "device_name", "?")
+        model, mic = self._loaded_name(), getattr(self.audio, "device_name", "?")
         return (f"Ready - {model} on {where} - mic: {mic}",
                 "error" if self._cpu_fallback() else "ready")
 
@@ -1323,18 +1339,39 @@ class LocalFlowApp:
     def _overlay_free(self) -> bool:
         return not (self._recording or self.gate.busy() or self._game_ui)
 
-    def _show_loading(self, text: str) -> None:
-        """Model (re)load starts: tray status + a "loading" pill that stays until _end_loading. A running dictation
-        keeps its own pill (its processing pill says "Loading model…" if it has to wait)."""
-        self._set_status(text, "busy")
+    def _show_loading(self, text: str, tray: str = "") -> None:
+        """Model (re)load starts: tray status (``tray``, default ``text``) + a "loading" pill that stays until
+        _end_loading. A running dictation keeps its own pill (its processing pill says "Loading model…" if it has to
+        wait)."""
+        self._set_status(tray or text, "busy")
         self._loading_msg = text
         if self._overlay_free():
             self._ov("loading", text.replace("...", "…"))
 
+    def _loaded_name(self) -> str:
+        name = getattr(self.stt, "display_name", None)
+        return name if isinstance(name, str) else str(getattr(self.stt, "model_name", "?"))
+
+    def _speech_label(self) -> str:
+        """Name of the speech model the config asks for (Parakeet TDT 0.6B v3 / Whisper large-v3-turbo)."""
+        return sttmodels.label(configured_engine(self.cfg), str(self.cfg.get("stt.model", "large-v3-turbo")))
+
+    def _speech_tray(self, text: str) -> str:
+        """Pill text -> tray text with the model name ("Loading speech model Parakeet TDT 0.6B v3...")."""
+        return text.replace("speech model", f"speech model {self._speech_label()}", 1)
+
+    @staticmethod
+    def _speech_fail_text(e: Exception) -> str:
+        if isinstance(e, modeldl.DownloadCancelled):
+            return "Speech model download stopped - it resumes on the next start"
+        if isinstance(e, modeldl.DownloadError):
+            return "Speech model download failed - see log (it resumes on the next start)"
+        return "Speech model failed to load - see log"
+
     def _on_stt_stage(self, text: str) -> None:
         """Transcriber.load callback: download vs load from disk (only while a loading pill is up)."""
         if self._loading_msg and not self._game_ui:
-            self._show_loading(text)
+            self._show_loading(text, self._speech_tray(text))
 
     def _end_loading(self, state: str, text: str, force: bool = False) -> None:
         """Replace the loading pill with a short result toast. Skipped while a dictation owns the pill (the
@@ -1397,14 +1434,19 @@ class LocalFlowApp:
             if ch("mic") or ch("audio", "keep_open"):
                 self.audio.reopen()
                 self._refresh_ready_status()
-            if ch("stt", "model") or ch("stt", "device") or ch("stt", "compute_type"):
+            if any(ch("stt", k) for k in ("model", "device", "compute_type", "engine")):
+                matches = getattr(self.stt, "loaded_matches", None)
                 with self._gpu_lock:
                     if self.game_active:
                         # deferred: _game_exit loads from the then-current config
                         log.info("stt config changed during game mode - applied when the game closes")
+                    elif not (ch("stt", "device") or ch("stt", "compute_type")) and callable(matches) \
+                            and matches(self.cfg) is True:
+                        # a speech model switch already loaded it (or Parakeet, which has no Whisper model setting)
+                        log.info("stt config changed - the loaded model already matches")
                     else:
                         self.stt.ready = False
-                        self._show_loading("Loading speech model...")
+                        self._show_loading("Loading speech model...", self._speech_tray("Loading speech model..."))
                         try:
                             self.stt.load()
                         except Exception:
@@ -1418,7 +1460,7 @@ class LocalFlowApp:
                             if self._cpu_fallback():
                                 self._end_loading("error", "GPU unavailable - using CPU")
                             else:
-                                self._end_loading("info", f"Speech model: {self.stt.model_name}")
+                                self._end_loading("info", f"Speech model: {self._loaded_name()}")
             if ch("game_mode", "while_active"):
                 with self._gpu_lock:
                     if self.game_active:
@@ -1580,6 +1622,8 @@ class LocalFlowApp:
         self.act_autocomplete.triggered.connect(self.toggle_autocomplete)
         self.mic_menu = menu.addMenu("Microphone")
         self.mic_menu.aboutToShow.connect(self._fill_mic_menu)
+        self.speech_menu = menu.addMenu("Speech model")
+        self.speech_menu.aboutToShow.connect(self._fill_speech_menu)
         self.model_menu = menu.addMenu("Cleanup model")
         self.model_menu.aboutToShow.connect(self._fill_model_menu)
         menu.addSeparator()
@@ -1679,6 +1723,195 @@ class LocalFlowApp:
         a = self.model_menu.addAction("Open models folder")
         a.triggered.connect(lambda: os.startfile(str(MODELS_DIR)))
 
+    def _fill_speech_menu(self) -> None:
+        """Parakeet / Whisper (the configured Whisper model). Picking the other one asks first (download size, the
+        old model is removed) and then switches in the background."""
+        self.speech_menu.clear()
+        grp = QActionGroup(self.speech_menu)
+        grp.setExclusive(True)
+        engine, model = self.speech_choice()
+        lang = self.cfg.get("stt.language", "en")
+        p_label = f"{parakeet.PARAKEET_LABEL} (default)"
+        if not parakeet.supports_language(lang):
+            p_label = f"{parakeet.PARAKEET_LABEL} (no {self._language_name(lang)})"
+        for eng, text in (("parakeet", p_label), ("whisper", f"Whisper {model}")):
+            act = self.speech_menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(eng == engine)
+            grp.addAction(act)
+            act.triggered.connect(lambda _=False, e=eng: self._tray_switch(e))
+        st = self._switch
+        self.speech_menu.addSeparator()
+        if st is not None:
+            self.speech_menu.addAction(self.speech_switch_text()[:70]).setEnabled(False)
+            self.speech_menu.addAction("Cancel the switch").triggered.connect(self.cancel_speech_switch)
+        a = self.speech_menu.addAction("Speech recognition settings...")
+        a.triggered.connect(lambda: self.show_settings("general"))
+
+    @staticmethod
+    def _language_name(code) -> str:
+        try:
+            from .settings_ui import LANGUAGES
+            return dict(LANGUAGES).get(code, str(code))
+        except Exception:
+            return str(code)
+
+    def _tray_switch(self, engine: str) -> None:
+        why = self.select_speech_engine(engine)
+        if why and why != "cancelled":
+            self._ov("error", why)
+
+    # ------------------------------------------------------------------ speech model switch
+    def speech_choice(self) -> tuple[str, str]:
+        """(engine, Whisper model) the config asks for."""
+        return configured_engine(self.cfg), str(self.cfg.get("stt.model", "large-v3-turbo") or "large-v3-turbo")
+
+    def speech_switch_state(self) -> Optional[dict]:
+        """The running switch (a copy without the cancel event), or None."""
+        st = self._switch
+        return None if st is None else {k: v for k, v in st.items() if k != "cancel"}
+
+    def speech_switch_text(self) -> str:
+        """One line for Settings / the tray: what the running switch is doing ("" = none)."""
+        st = self._switch
+        if st is None:
+            return ""
+        if st["phase"] == "download":
+            total = st.get("total") or 0
+            pct = int(st.get("done", 0) * 100 / total) if total else 0
+            return (f"Downloading {st['label']}: {pct}% ({sttmodels.fmt_size(st.get('done', 0))} / "
+                    f"{sttmodels.fmt_size(total)})" if total else f"Downloading {st['label']}...")
+        return f"Loading {st['label']}..."
+
+    def speech_switch_question(self, engine: str, whisper_model: str = "") -> tuple[str, str]:
+        """(headline, details) of the confirm dialog for switching to ``engine``."""
+        cur_engine, cur_model = self.speech_choice()
+        whisper_model = whisper_model or cur_model
+        new, old = sttmodels.label(engine, whisper_model), sttmodels.label(cur_engine, cur_model)
+        size = sttmodels.download_size(engine, whisper_model)
+        if size:
+            first = f"LocalFlow downloads {new} ({sttmodels.fmt_size(size)}), loads it"
+        else:
+            first = f"{new} is already on this PC. LocalFlow loads it"
+        ours = sttmodels.entries(cur_engine)
+        if ours:
+            extra = " and the small CPU Whisper model" if cur_engine == "whisper" and len(ours) > 1 else ""
+            first += f" and then removes {old}{extra} from this PC to keep one speech model."
+        else:
+            first += (f". {old} stays on this PC: LocalFlow did not download it (it was already in the shared "
+                      "Hugging Face cache), so it leaves it alone.")
+        rest = (f"Dictation keeps using {old} until {new} is ready. If the download or loading fails, or you cancel "
+                "it, nothing changes.")
+        if engine == "parakeet":
+            rest += (" Parakeet picks the language itself (25 European languages) and does not use Whisper's language, "
+                     "hint and prompt settings; your dictionary words are matched by sound instead.")
+            lang = self.cfg.get("stt.language", "en")
+            if not parakeet.supports_language(lang):
+                rest += f" It does not understand {self._language_name(lang)}."
+        return f"Switch the speech model to {new}?", f"{first}\n\n{rest}"
+
+    def confirm_speech_switch(self, engine: str, whisper_model: str = "", parent=None) -> bool:
+        from .theme import confirm
+        head, rest = self.speech_switch_question(engine, whisper_model)
+        return confirm(parent, "Speech model", head, "Switch", rest, danger=False)
+
+    def select_speech_engine(self, engine: str, whisper_model: str = "", parent=None, ask: bool = True) -> str:
+        """Tray / Settings: switch to ``engine`` ("parakeet" | "whisper") after the confirm dialog. Returns "" when the
+        switch started (or nothing needed doing), "cancelled" when the user said no, else why it can't start."""
+        if engine not in ("parakeet", "whisper"):
+            return f"unknown speech engine {engine!r}"
+        cur_engine, cur_model = self.speech_choice()
+        whisper_model = whisper_model or cur_model
+        if self._switch is not None:
+            return "A speech model switch is already running"
+        if engine == cur_engine:
+            if getattr(self.stt, "ready", False) or self._shutdown.is_set():
+                return ""
+            ask = False             # picked again after a failed load: try again
+        if self.game_active:
+            return "Game mode is on - switch the speech model after the game"
+        if ask and not self.confirm_speech_switch(engine, whisper_model, parent):
+            return "cancelled"
+        with self._switch_lock:
+            if self._switch is not None:
+                return "A speech model switch is already running"
+            self._switch = {"engine": engine, "model": whisper_model, "label": sttmodels.label(engine, whisper_model),
+                            "old": sttmodels.label(cur_engine, cur_model), "old_engine": cur_engine,
+                            "phase": "download", "done": 0, "total": 0, "cancel": threading.Event()}
+        self._spawn(self._run_switch, "stt-switch")
+        return ""
+
+    @staticmethod
+    def _spawn(target, name: str) -> None:
+        threading.Thread(target=target, name=name, daemon=True).start()
+
+    def cancel_speech_switch(self) -> None:
+        st = self._switch
+        if st is not None:
+            st["cancel"].set()
+
+    def _switch_progress(self, done: int, total: int) -> None:
+        st = self._switch
+        if st is None:
+            return
+        old_pct = int(st["done"] * 100 / st["total"]) if st.get("total") else -1
+        st["done"], st["total"] = done, total
+        pct = int(done * 100 / total) if total else 0
+        if pct != old_pct and not self._game_ui:
+            self._show_loading(f"Downloading speech model... {pct}%",
+                               f"Downloading speech model {st['label']}... {pct}% ({sttmodels.fmt_size(done)} / "
+                               f"{sttmodels.fmt_size(total)})")
+
+    def _run_switch(self) -> None:
+        """Download (if needed), load while the old model keeps serving, save the choice, then remove the old
+        engine's files (only those LocalFlow downloaded). Any failure or a cancel keeps the old model and config."""
+        st = self._switch
+        engine, model, new, old = st["engine"], st["model"], st["label"], st["old"]
+        old_engine = st["old_engine"]
+        cancel = st["cancel"]
+        ok, msg = False, ""
+        try:
+            if sttmodels.download_size(engine, model):
+                self._switch_progress(0, sttmodels.download_size(engine, model))
+                sttmodels.download(engine, model, progress=self._switch_progress, cancel=cancel)
+            if cancel.is_set():
+                raise modeldl.DownloadCancelled("cancelled")
+            st["phase"] = "load"
+            with self._gpu_lock:
+                if self._shutdown.is_set():
+                    return
+                if self.game_active:
+                    raise RuntimeError("game mode started - switch again after the game")
+                self._show_loading("Loading speech model...", f"Loading speech model {new}...")
+                self.stt.load(engine=engine, name=model if engine == "whisper" else None)
+            # loaded: only now save the choice and remove the old engine's files
+            self.cfg.update({"stt": {"engine": engine, **({"model": model} if engine == "whisper" else {})}})
+            if old_engine != engine:
+                removed = sttmodels.remove_downloaded(old_engine)
+                log.info("speech model switch: %s -> %s, removed %d folder(s)", old, new, len(removed))
+            self._fail_status = ""
+            ok, msg = True, f"Speech model: {self._loaded_name()}"
+            self._set_status(*self._ready_status())
+            if self._cpu_fallback():
+                self._end_loading("error", "GPU unavailable - using CPU")
+            else:
+                self._end_loading("info", msg)
+        except modeldl.DownloadCancelled:
+            msg = f"Speech model switch cancelled - keeping {old}"
+            log.info("speech model switch to %s cancelled", new)
+            self._set_status(*self._ready_status())
+            self._end_loading("info", msg)
+        except Exception as e:
+            log.exception("speech model switch to %s failed", new)
+            why = str(e) if isinstance(e, modeldl.DownloadError) else f"{type(e).__name__}: {e}"
+            msg = f"Switching to {new} failed - keeping {old} ({why[:80]})"
+            self._set_status(*self._ready_status())
+            self._end_loading("error", f"Switching to {new} failed - keeping {old}", force=True)
+        finally:
+            self._switch_result = (ok, msg)
+            with self._switch_lock:
+                self._switch = None
+
     def select_cleanup_model(self, filename: str) -> None:
         path = f"models/{filename}"
         if same_model(self.cfg.get("cleanup.model_path", ""), path):
@@ -1754,6 +1987,10 @@ class LocalFlowApp:
         log.info("quitting")
         self._shutdown.set()
         self.downloads.cancel_all()     # a model download keeps its .part and resumes on the next start
+        self.cancel_speech_switch()
+        cancel = getattr(self.stt, "cancel", None)
+        if isinstance(cancel, threading.Event):
+            cancel.set()                # a first-start Parakeet download keeps its .part too
         self.outmute.shutdown()         # speakers back on even if we quit mid-dictation
         try:
             self.tts.shutdown("quit")

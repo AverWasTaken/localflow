@@ -1,4 +1,6 @@
 # LocalFlow installer: Python + venv + deps + llama.cpp server + cleanup model + speech model + autostart task.
+# Speech model: Parakeet TDT 0.6B v3 (about 0.7 GB) for new installs; an install whose config.json names no speech
+# engine yet (1.6 and older) keeps Whisper. localflow/sttmodels.py decides and downloads.
 # The Windows setup program (LocalFlow-Setup-x.y.z.exe) runs this script; you can also run it by hand from a
 # normal PowerShell:  powershell -ExecutionPolicy Bypass -File install.ps1
 # Safe to run again: it repairs whatever is missing and skips what is already in place.
@@ -37,6 +39,7 @@ $QwenRepo = 'unsloth/Qwen3.5-4B-GGUF'     # optional (-WithQwen)
 $QwenFile = 'Qwen3.5-4B-Q8_0.gguf'
 $WhisperGpu = 'h2oai/faster-whisper-large-v3-turbo'
 $WhisperCpu = 'Systran/faster-whisper-small.en'
+$OrtGpu = 'onnxruntime-gpu==1.24.4'     # same pin as requirements.txt
 if ($env:LOCALFLOW_TEST_BAD_SHA256 -eq '1') {   # test hook: makes every checksum check fail
     $UvSha256 = '0' * 64
     $ModelSha256 = '0' * 64
@@ -157,13 +160,13 @@ function Install-LocalFlow {
             $mb = 0
             if ([int]::TryParse(($first[2] -replace '[^\d]', ''), [ref]$mb)) { $script:gpuMb = $mb }
             if ($mb -gt 0 -and $mb -lt 5500) {
-                Warn "only $($first[2]) of VRAM. large-v3-turbo plus the cleanup model want about 6 GB. Set stt.model to small.en in config.json if loading fails."
+                Warn "only $($first[2]) of VRAM. The speech model plus the cleanup model want about 4 to 6 GB. If loading fails, turn AI cleanup off (or, with Whisper, set stt.model to small.en in config.json)."
             }
         }
     }
     if (-not $script:hasGpu) {
         Warn 'No NVIDIA GPU / driver found (nvidia-smi is missing or failed).'
-        Write-Host '  LocalFlow will still run, on the CPU: speech-to-text drops to the small.en model (int8) and'
+        Write-Host '  LocalFlow will still run, on the CPU: Parakeet runs on the CPU (Whisper installs drop to small.en) and'
         Write-Host '  the AI cleanup step is switched off in a fresh config (the cleanup model is too slow on a CPU;'
         Write-Host '  a built-in regex cleaner handles fillers and punctuation instead). Dictation will be slower than on a GPU.'
     }
@@ -176,6 +179,20 @@ function Install-LocalFlow {
              else { Join-Path $env:USERPROFILE '.cache\huggingface\hub' }
     $whisperRepo = if ($script:hasGpu) { $WhisperGpu } else { $WhisperCpu }
     $whisperCached = Test-Path (Join-Path $hfHub ('models--' + ($whisperRepo -replace '/', '--')))
+    # speech engine for the space estimate (the download itself asks localflow\sttmodels.py, same rule as the app):
+    # no config.json = new install = Parakeet; a config.json without stt.engine (1.6 and older) = Whisper
+    $cfgFile = Join-Path $env:APPDATA 'LocalFlow\config.json'
+    $script:engine = 'parakeet'
+    if (Test-Path $cfgFile) {
+        try {
+            $cfgJson = Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json
+            if ($cfgJson.stt -and $cfgJson.stt.engine) { $script:engine = "$($cfgJson.stt.engine)" }
+            elseif (-not (@($cfgJson.migrations) -contains 'stt_engine_v1')) { $script:engine = 'whisper' }
+        } catch { $script:engine = 'whisper' }
+    }
+    $parakeetDir = Join-Path $root 'models\parakeet-tdt-0.6b-v3-int8'
+    $parakeetReady = Test-Path (Join-Path $parakeetDir 'encoder-model.int8.onnx')
+    Write-Host "Speech engine: $($script:engine)"
 
     # rough free-space need in GB (downloads + unpacked size), counting only what is still missing
     $need = 0.5
@@ -189,7 +206,8 @@ function Install-LocalFlow {
     # the voice keeps ~2.6 GB of VRAM on top of the ~6 GB speech + cleanup models: only on 10 GB+ cards
     $script:ttsSmallGpu = $script:hasGpu -and $script:gpuMb -gt 0 -and $script:gpuMb -lt 10000
     $needTts = if ($script:hasGpu -and -not $script:ttsSmallGpu -and -not $SkipTts -and -not $ttsReady) { 10 } else { 0 }
-    $needHf = if ($whisperCached) { 0 } elseif ($script:hasGpu) { 2 } else { 1 }
+    $needHf = if ($script:engine -eq 'parakeet' -or $whisperCached) { 0 } elseif ($script:hasGpu) { 2 } else { 1 }
+    if ($script:engine -eq 'parakeet' -and -not $parakeetReady) { $need += 1 }
     $rootDrive = [IO.Path]::GetPathRoot($root); $hfDrive = [IO.Path]::GetPathRoot($hfHub)
     if ($rootDrive -ieq $hfDrive) { $need += $needHf; $needHf = 0 }
     $free = Get-FreeGB $root
@@ -284,7 +302,27 @@ function Install-LocalFlow {
     } else { Write-Host 'Python environment: ok' }
 
     Step 'Installing Python packages (about 3 GB the first time)'
-    Invoke-Logged $uv @('pip', 'install', '--python', $venvPy, '-r', (Join-Path $root 'requirements.txt')) 'Installing Python packages'
+    $reqs = @('--python', $venvPy, '-r', (Join-Path $root 'requirements.txt'), '--excludes', (Join-Path $root 'requirements-exclude.txt'))
+    Invoke-Logged $uv (@('pip', 'install') + $reqs) 'Installing Python packages'
+    # ONNX Runtime: only onnxruntime-gpu (it runs on the CPU too). Older versions got the CPU-only onnxruntime through
+    # faster-whisper; both packages use the same folder, so remove it and put onnxruntime-gpu's files back.
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & $venvPy -c "import importlib.metadata as m; m.distribution('onnxruntime')" 2>$null
+    $cpuOrt = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prev
+    if ($cpuOrt) {
+        Step 'Replacing the CPU-only onnxruntime with onnxruntime-gpu (both share one folder)'
+        Invoke-Logged $uv @('pip', 'uninstall', '--python', $venvPy, 'onnxruntime') 'Removing onnxruntime'
+        Invoke-Logged $uv @('pip', 'install', '--python', $venvPy, '--reinstall', '--no-deps', $OrtGpu) 'Reinstalling onnxruntime-gpu'
+    }
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & $venvPy -c "import sys, onnxruntime as o; sys.exit(0 if 'CUDAExecutionProvider' in o.get_available_providers() else 3)" 2>$null
+    $ortOk = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prev
+    if (-not $ortOk) {
+        Warn 'ONNX Runtime has no CUDA provider; reinstalling onnxruntime-gpu.'
+        Invoke-Logged $uv @('pip', 'install', '--python', $venvPy, '--reinstall', '--no-deps', $OrtGpu) 'Reinstalling onnxruntime-gpu'
+    }
 
     # ------------------------------------------------------------ llama.cpp
     $have = Get-LlamaBuild $llamaDir
@@ -341,9 +379,18 @@ function Install-LocalFlow {
         } else { Write-Host 'Qwen3.5-4B model: ok' }
     }
 
-    if ($script:hasGpu) { Step 'Fetching the speech model (large-v3-turbo, about 1.6 GB; skipped if already cached)' }
-    else { Step 'Fetching the CPU speech model (small.en, about 0.5 GB; skipped if already cached)' }
-    Invoke-Direct $venvPy @('-c', 'import sys; from huggingface_hub import snapshot_download as s; print(s(sys.argv[1]))', $whisperRepo) 'Speech model download'
+    # Parakeet (new installs) or Whisper (installs that already used it); checked against pinned hashes for Parakeet.
+    # Not fatal: LocalFlow downloads the same model on its first start if this fails.
+    if ($script:engine -eq 'parakeet') { Step 'Fetching the speech model (Parakeet TDT 0.6B v3, about 0.7 GB; skipped if already there)' }
+    elseif ($script:hasGpu) { Step 'Fetching the speech model (Whisper, about 1.6 GB; skipped if already cached)' }
+    else { Step 'Fetching the CPU speech model (Whisper small.en, about 0.5 GB; skipped if already cached)' }
+    $fetchArgs = @('-m', 'localflow.sttmodels', 'fetch')
+    if (-not $script:hasGpu) { $fetchArgs += '--cpu' }
+    try { Invoke-Direct $venvPy $fetchArgs 'Speech model download' }
+    catch {
+        Warn "The speech model was not downloaded: $($_.Exception.Message)"
+        Write-Host '  Setup goes on: LocalFlow downloads it on its first start instead.'
+    }
 
     # ------------------------------------------------------------ spoken answers (optional, NVIDIA only, never fatal)
     if ($SkipTts) { Write-Host "`nSkipping the voice for spoken answers (-SkipTts)." }
@@ -369,7 +416,8 @@ function Install-LocalFlow {
         $cfgFile = Join-Path $cfgDir 'config.json'
         if (-not (Test-Path $cfgFile)) {
             New-Item -ItemType Directory -Force $cfgDir | Out-Null
-            [IO.File]::WriteAllText($cfgFile, "{`n  `"cleanup`": {`"enabled`": false}`n}`n", (New-Object Text.UTF8Encoding($false)))
+            # stt.engine is written too: a config.json without it would count as an older install (Whisper)
+            [IO.File]::WriteAllText($cfgFile, "{`n  `"cleanup`": {`"enabled`": false},`n  `"stt`": {`"engine`": `"parakeet`"}`n}`n", (New-Object Text.UTF8Encoding($false)))
             Write-Host "Wrote $cfgFile with cleanup.enabled = false (turn it back on from the tray menu if you want to try it)."
         }
     }

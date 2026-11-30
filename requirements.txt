@@ -1,5 +1,22 @@
 faster-whisper>=1.2.1
-ctranslate2>=4.8
+# Speech recognition on the GPU: CTranslate2 (Whisper) and ONNX Runtime (Parakeet) share one set of CUDA 12 / cuDNN 9
+# DLLs from the nvidia-*-cu12 packages below (stt.add_cuda_dll_dirs), so these pins move together:
+# - ctranslate2 4.9.1: Windows wheels built with CUDA 12.8 (loads cublas64_12.dll at run time; no cuDNN on Windows)
+# - onnxruntime-gpu 1.24.4: built with CUDA 12.8 + cuDNN 9; the last PyPI line on CUDA 12 is 1.26 (1.27+ is CUDA 13),
+#   and onnx-asr 0.12.0 excludes 1.25.* and 1.26.0. Its CUDA provider needs cublas(Lt)64_12, cudart64_12,
+#   cufft64_11 and cudnn*64_9.
+# - nvidia-*-cu12: CUDA 12.9 libraries (minor-version compatible with both 12.8 builds) and cuDNN 9.
+# onnxruntime-gpu also runs on the CPU. The CPU-only "onnxruntime" package must not be installed next to it (same
+# folder): faster-whisper asks for it, install.ps1 leaves it out (uv --excludes requirements-exclude.txt).
+ctranslate2==4.9.1
+onnxruntime-gpu==1.24.4
+onnx-asr==0.12.0
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cuda-nvrtc-cu12==12.9.86
+nvidia-cuda-runtime-cu12==12.9.79
+nvidia-cudnn-cu12==9.28.1.4
+nvidia-cufft-cu12==11.4.1.4
+nvidia-nvjitlink-cu12==12.9.86
 sounddevice>=0.5
 numpy
 scipy
@@ -7,8 +24,6 @@ PySide6>=6.7
 pywin32
 psutil
 requests
-nvidia-cudnn-cu12
-nvidia-cublas-cu12
 PyAudioWPatch>=0.2.12.9
 soundfile>=0.12
 comtypes>=1.4

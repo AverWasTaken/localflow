@@ -2,6 +2,36 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Parakeet TDT 0.6B v3 is the new default speech model.** NVIDIA's model runs in LocalFlow itself on ONNX Runtime
+  (GPU through CUDA, or the CPU with the same 670 MB of files) and understands 25 European languages, picking the
+  language by itself. New installs download only Parakeet. Installs updated from 1.6 or older keep Whisper and their
+  settings until you switch; if your language is not one of Parakeet's 25, Whisper stays the default and Settings
+  says why. See "Speech models" in the README.
+- Settings > General > Speech recognition and the tray get a "Speech model" choice: Parakeet TDT 0.6B v3 or Whisper
+  (with Whisper's model list under it). A dialog shows the download size and that the other model will be removed.
+  The new model downloads (resumable, progress on the pill, the tray tooltip and in Settings) and loads while
+  dictation keeps using the old one; only then are the old model's files removed. LocalFlow keeps one speech model on
+  disk and only ever removes files it downloaded itself (listed in `%APPDATA%\LocalFlow\speech-models.json`); a
+  Whisper model that was already in the shared Hugging Face cache stays. A failed or cancelled switch changes nothing.
+- Dictionary words on Parakeet: a "sounds-like" step after transcription turns one to three words that sound like a
+  dictionary word into its spelling ("cooper netties" -> "Kubernetes", "jay cub" -> "Jacob"). It is careful: it never
+  changes a single everyday English word on its own. Dictionary replacements, the hints for the cleanup model and the
+  keep-words guard work as before on both engines.
+- `scripts/bench_stt.py` compares both speech models on your own audio files: load time, GPU memory, speed on 3 s,
+  15 s and 90 s clips, transcripts, and dictionary words spelled right with and without the sounds-like step.
+
+### Changed
+
+- Python packages: `onnxruntime-gpu` 1.24.4 and `onnx-asr` 0.12.0 join, `ctranslate2` is pinned to 4.9.1 and the
+  NVIDIA CUDA 12 / cuDNN 9 packages are pinned (plus `nvidia-cuda-runtime-cu12`, `nvidia-cufft-cu12`), so Whisper and
+  Parakeet share one set of CUDA libraries. Setup removes the CPU-only `onnxruntime` that older versions installed.
+- Uninstall with "delete my data" removes the Whisper models LocalFlow downloaded (from its list) instead of two fixed
+  Hugging Face cache folders.
+
 ## [1.6.0] - 2026-11-29
 
 ### Added

@@ -1,4 +1,5 @@
-"""Speech-to-text: faster-whisper (CTranslate2) kept warm on the GPU, with hallucination filtering."""
+"""Speech-to-text kept warm on the GPU: Parakeet TDT 0.6B v3 (ONNX Runtime, localflow.parakeet) or faster-whisper
+(CTranslate2, with hallucination filtering). ``stt.engine`` picks one; Transcriber has the same interface for both."""
 from __future__ import annotations
 
 import glob
@@ -11,6 +12,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
+
+from . import parakeet
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +34,17 @@ MODEL_REPOS = {
     "base": "Systran/faster-whisper-base",
     "medium.en": "Systran/faster-whisper-medium.en",
     "large-v3": "Systran/faster-whisper-large-v3",
+    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
+    "tiny.en": "Systran/faster-whisper-tiny.en",
 }
+ENGINES = ("parakeet", "whisper")
+
+
+def configured_engine(cfg) -> str:
+    """``stt.engine`` of a Config or a plain dict ("whisper" when it names none: dicts built by hand, old callers)."""
+    st = cfg.get("stt", {}) or {}
+    engine = str(st.get("engine") or "whisper").lower()
+    return engine if engine in ENGINES else "whisper"
 
 _dll_dirs_added = False
 
@@ -113,8 +126,23 @@ class Transcriber:
         self.ready = False
         self.error: Optional[str] = None
         self.load_ms = 0
+        self.engine = ""            # engine of the loaded model: "parakeet" | "whisper" ("" = nothing loaded)
         self.on_stage = None        # optional callback(text): "Downloading speech model ..." / "Loading speech model ..."
+        self.cancel = threading.Event()     # set on quit: stops a first-start Parakeet download
+        self.parakeet_loader = None         # tests: fake onnx-asr loader (see parakeet.ParakeetEngine)
         self._lock = threading.RLock()
+
+    @property
+    def display_name(self) -> str:
+        """Model name for the tray and the pill."""
+        return parakeet.PARAKEET_LABEL if self.engine == "parakeet" else self.model_name
+
+    def loaded_matches(self, cfg) -> bool:
+        """The ready model is the one ``cfg`` asks for (engine, and the Whisper model for Whisper)."""
+        engine = configured_engine(cfg)
+        if not self.ready or self.engine != engine:
+            return False
+        return engine == "parakeet" or self.model_name == (cfg.get("stt", {}) or {}).get("model", "large-v3-turbo")
 
     # ------------------------------------------------------------------ loading
     @staticmethod
@@ -158,34 +186,58 @@ class Transcriber:
         """_resolve + tell the UI whether this is a (possibly long, first run) download or a load from disk."""
         path, local = self._resolve(name)
         log.info("speech model %s: %s", name, "loading from disk" if local else "not cached - downloading")
+        if not local:
+            try:        # LocalFlow fetches it: a later switch to Parakeet may remove it (localflow.sttmodels)
+                from .sttmodels import ensure_whisper_recorded
+                ensure_whisper_recorded(name)
+            except Exception:
+                log.debug("speech model manifest update failed", exc_info=True)
         self._stage("Loading speech model..." if local else "Downloading speech model (first start only)...")
         return path
 
-    def _install(self, model, device: str, compute: str, name: str) -> None:
+    def _install(self, model, device: str, compute: str, name: str, engine: str = "whisper") -> None:
+        """Swap in a loaded model (the previous one served until now) and free the previous one."""
         with self._lock:
+            old, old_engine = self.model, self.engine
             self.model = model
             self.device, self.compute, self.model_name = device, compute, name
+            self.engine = engine
+        if old is not None and old is not model:
+            self._release(old, old_engine)
+
+    @staticmethod
+    def _release(m, engine: str) -> None:
+        try:
+            if engine == "parakeet":
+                m.close()
+            elif engine == "whisper" or hasattr(m, "model"):
+                m.model.unload_model()
+        except Exception:
+            log.debug("releasing the previous speech model failed", exc_info=True)
 
     def unload(self) -> None:
         """Drop the model and give its weights back to the GPU (waits for a running transcription)."""
         with self._lock:
             self.ready = False
             m, self.model = self.model, None
+            engine, self.engine = self.engine, ""
             self.device, self.compute, self.model_name = "unloaded", "?", "?"
             if m is not None:
-                try:
-                    m.model.unload_model()
-                except Exception:
-                    log.debug("unload_model failed", exc_info=True)
+                self._release(m, engine)
             del m
         import gc
         gc.collect()
         log.info("STT unloaded")
 
     def load(self, strict: bool = False, device: Optional[str] = None, compute: Optional[str] = None,
-             name: Optional[str] = None, cpu_threads: Optional[int] = None) -> None:
-        """Load the model from cfg ``stt.*`` (or the given overrides). With ``strict`` a failure raises instead of
-        silently falling back to the CPU model."""
+             name: Optional[str] = None, cpu_threads: Optional[int] = None, engine: Optional[str] = None) -> None:
+        """Load the model from cfg ``stt.*`` (or the given overrides) while the current one keeps serving; it is
+        swapped out only once the new one works. ``engine`` overrides ``stt.engine``; ``name`` and ``compute`` are
+        Whisper settings. With ``strict`` a failure raises instead of falling back to the CPU: for Whisper the
+        small CPU model, for Parakeet the same model on the CPU provider. Parakeet never falls back to Whisper."""
+        if (engine or configured_engine(self.cfg)) == "parakeet":
+            self._load_parakeet(strict, device, cpu_threads)
+            return
         add_cuda_dll_dirs()
         from faster_whisper import WhisperModel
         self._patch_dynamic_padding()
@@ -202,7 +254,7 @@ class Transcriber:
             extra = {"cpu_threads": int(cpu_threads)} if cpu_threads else {}
             model = WhisperModel(path, device=device, compute_type=compute, **extra)
             self._warmup(model)
-            self._install(model, device, compute, name)
+            self._install(model, device, compute, name, "whisper")
         except Exception as e:
             if strict:
                 raise
@@ -213,11 +265,101 @@ class Transcriber:
             path = self._resolve_staged(fb)
             model = WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=8)
             self._warmup(model)
-            self._install(model, "cpu", "int8", fb)
+            self._install(model, "cpu", "int8", fb, "whisper")
         self.load_ms = int((time.perf_counter() - t0) * 1000)
         self.ready = True
         log.info("STT ready: model=%s device=%s compute=%s load=%d ms", self.model_name, self.device,
                  self.compute, self.load_ms)
+
+    # ------------------------------------------------------------------ Parakeet
+    def _ensure_parakeet_files(self) -> None:
+        """Download the Parakeet files on the first start (resumable, checked). Never anything else."""
+        if parakeet.files_present():
+            return
+        from .sttmodels import download_parakeet, fmt_size
+        log.info("speech model %s: not on disk - downloading", parakeet.PARAKEET_MODEL)
+        base = "Downloading speech model (first start only)..."
+        self._stage(base)
+        last = [-1]
+
+        def prog(done: int, total: int) -> None:
+            pct = int(done * 100 / total) if total else 100
+            if pct != last[0]:
+                last[0] = pct
+                self._stage(f"{base} {pct}% ({fmt_size(done)} / {fmt_size(total)})")
+        download_parakeet(prog, self.cancel)
+
+    def _load_parakeet(self, strict: bool, device: Optional[str], cpu_threads: Optional[int]) -> None:
+        st = self.cfg.get("stt", {}) or {}
+        t0 = time.perf_counter()
+        self.error = None
+        want = device or st.get("device", "cuda")
+        want = "cpu" if want == "cpu" else "cuda"
+        self._ensure_parakeet_files()
+        attempts = [want] if (strict or want == "cpu") else ["cuda", "cpu"]
+        if want == "cuda" and _cuda_device_count() == 0:
+            if strict:
+                raise RuntimeError("no CUDA device available")
+            log.warning("Parakeet: no CUDA device - loading it on the CPU")
+            self.error = "RuntimeError: no CUDA device available"
+            attempts = ["cpu"]
+        self._stage("Loading speech model...")
+        for i, dev in enumerate(attempts):
+            try:
+                threads = cpu_threads or (8 if dev == "cpu" else 0)
+                eng = parakeet.ParakeetEngine(parakeet.model_dir(), device=dev, cpu_threads=threads,
+                                              loader=self.parakeet_loader).load()
+                self._warmup_parakeet(eng)
+                self._install(eng, eng.device, parakeet.QUANTIZATION, parakeet.PARAKEET_MODEL, "parakeet")
+                break
+            except Exception as e:
+                if i == len(attempts) - 1:
+                    raise
+                self.error = f"{type(e).__name__}: {e}"
+                log.error("!!! Parakeet on the GPU FAILED (%s) - loading it on the CPU !!!", self.error)
+        self.load_ms = int((time.perf_counter() - t0) * 1000)
+        self.ready = True
+        log.info("STT ready: model=%s device=%s compute=%s load=%d ms", self.model_name, self.device,
+                 self.compute, self.load_ms)
+
+    @staticmethod
+    def _warmup_parakeet(eng) -> None:
+        t = time.perf_counter()
+        rng = np.random.default_rng(0)
+        eng.transcribe((rng.standard_normal(16000) * 0.01).astype(np.float32))
+        log.info("STT warm-up took %d ms", (time.perf_counter() - t) * 1000)
+
+    def _transcribe_parakeet(self, audio: np.ndarray) -> STTResult:
+        """Speech windows (Silero) of at most parakeet.MAX_WINDOW_S, each decoded, texts joined. Language, hotwords
+        and prompt are Whisper settings and do not apply; neither do Whisper's hallucination guards."""
+        audio = np.asarray(audio, dtype=np.float32)
+        res = STTResult(duration_s=len(audio) / 16000.0)
+        t0 = time.perf_counter()
+        regions = parakeet.speech_regions(audio)
+        res.speech_s = sum(b - a for a, b in regions) / 16000.0
+        parts = []
+        for a, b in parakeet.speech_windows(regions):
+            text = self.model.transcribe(audio[a:b]).strip()
+            if text:
+                parts.append(text)
+        res.segments = [(p, 0.0, 0.0) for p in parts]
+        res.text = " ".join(parts).strip()
+        if not res.text:
+            res.dropped = "empty" if regions else "no speech (VAD)"
+        res.ms = int((time.perf_counter() - t0) * 1000)
+        return res
+
+    def _parakeet_segments(self, audio: np.ndarray, offset_s: float) -> list[tuple[float, float, str]]:
+        out: list[tuple[float, float, str]] = []
+        for a, b in parakeet.speech_windows(parakeet.speech_regions(audio, min_silence_ms=500)):
+            text, tokens, times = self.model.transcribe_timestamped(audio[a:b])
+            if not text:
+                continue
+            base = offset_s + a / 16000.0
+            dur = (b - a) / 16000.0
+            for lo, hi, words in parakeet.sentence_segments(tokens, times, dur) or [(0.0, dur, text)]:
+                out.append((round(base + lo, 3), round(base + hi, 3), words))
+        return out
 
     def _warmup(self, model) -> None:
         t = time.perf_counter()
@@ -241,6 +383,8 @@ class Transcriber:
         st = self.cfg.get("stt", {})
         if self.model is None:
             raise ModelUnloaded("speech model is unloaded (game mode)")
+        if self.engine == "parakeet":
+            return self._transcribe_parakeet(audio)
         res = STTResult(duration_s=len(audio) / 16000.0)
         t0 = time.perf_counter()
         lang = st.get("language", "en")
@@ -303,6 +447,8 @@ class Transcriber:
             audio = np.asarray(audio, dtype=np.float32)
             if audio.size < 1600:       # < 0.1 s
                 return []
+            if self.engine == "parakeet":       # picks the language itself
+                return self._parakeet_segments(audio, offset_s)
             segs_iter, info = self.model.transcribe(
                 audio, beam_size=int(st.get("beam_size", 1)), language=lang, vad_filter=True,
                 vad_parameters=dict(min_silence_duration_ms=500, speech_pad_ms=200, threshold=0.45),

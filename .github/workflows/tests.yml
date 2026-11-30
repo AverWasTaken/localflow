@@ -35,6 +35,15 @@ jobs:
         shell: pwsh
         run: python -m pip install --disable-pip-version-check -r requirements.txt
 
+      # Same result as install.ps1 (uv --excludes requirements-exclude.txt): only onnxruntime-gpu, not the CPU-only
+      # onnxruntime that faster-whisper asks for (both use the same folder). pip has no exclude option.
+      - name: Keep only onnxruntime-gpu
+        shell: pwsh
+        run: |
+          python -m pip uninstall --disable-pip-version-check -y onnxruntime
+          python -m pip install --disable-pip-version-check --force-reinstall --no-deps onnxruntime-gpu==1.24.4
+          python -c "import onnxruntime as o; print(o.__version__, o.get_available_providers())"
+
       - name: Unit tests
         shell: pwsh
         run: python -m unittest discover -s tests -p "test_unit_*.py"

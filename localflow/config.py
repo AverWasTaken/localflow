@@ -122,7 +122,10 @@ DEFAULTS: dict[str, Any] = {
         "mute_output_while_dictating": True,   # mute the default speakers while recording a dictation / command
     },
     "stt": {
-        "model": "large-v3-turbo",   # or small.en / base.en / a local path
+        # "parakeet" (Parakeet TDT 0.6B v3 on ONNX Runtime, the default for new installs) or "whisper" (faster-whisper,
+        # the settings below). A config.json from before this key keeps Whisper (stt_engine_v1 migration).
+        "engine": "parakeet",
+        "model": "large-v3-turbo",   # Whisper model: or small.en / base.en / a local path
         "device": "cuda",
         "compute_type": "float16",
         "language": "en",            # "auto" to detect
@@ -370,9 +373,62 @@ def _migrate_model_defaults(data: dict) -> bool:
     return changed
 
 
+STT_ENGINES = ("parakeet", "whisper")
+STT_ENGINE_MARKER = "stt_engine_v1"
+
+
+def _pin_existing_engine(user: dict) -> dict:
+    """An existing config.json written before speech engines existed (no ``stt.engine``, no stt_engine_v1 marker)
+    keeps Whisper: no surprise download, its language and hotword settings keep working. A config.json that names
+    an engine already (setup writes one for a new install without a GPU) is a choice the migration leaves alone.
+    Returns ``user`` or an adjusted copy."""
+    migs = user.get("migrations")
+    migs = migs if isinstance(migs, list) else []
+    if STT_ENGINE_MARKER in migs:
+        return user
+    st = user.get("stt")
+    out = dict(user)
+    if isinstance(st, dict) and "engine" in st:
+        out["migrations"] = [*migs, STT_ENGINE_MARKER]      # the stt_engine_v1 migration only sets the default
+        return out
+    out["stt"] = {**(st if isinstance(st, dict) else {}), "engine": "whisper"}
+    return out
+
+
+def _migrate_stt_engine(data: dict) -> bool:
+    """New config (or one that names no engine): Parakeet is only the default when it understands the configured
+    language (its 25 European languages, or auto-detect); otherwise Whisper stays."""
+    st = data.get("stt")
+    if not isinstance(st, dict) or st.get("engine") != "parakeet":
+        return False
+    from .parakeet import supports_language
+    if supports_language(st.get("language", "en")):
+        return False
+    st["engine"] = "whisper"
+    log.info("config: language %r is not one Parakeet supports - keeping Whisper", st.get("language"))
+    return True
+
+
+def initial_engine(user) -> str:
+    """Speech engine a config.json as found on disk ends up with (``None`` = no file yet: a new install). Same rule
+    as Config.load + the stt_engine_v1 migration; install.ps1 uses it (through sttmodels) to pick the download."""
+    if user is None:
+        user = {}
+    elif not isinstance(user, dict):
+        return "whisper"
+    else:
+        user = _pin_existing_engine(user)
+    data = deep_merge(DEFAULTS, user)
+    migs = user.get("migrations")
+    if not (isinstance(migs, list) and STT_ENGINE_MARKER in migs):
+        _migrate_stt_engine(data)
+    engine = str(data["stt"].get("engine") or "whisper").lower()
+    return engine if engine in STT_ENGINES else "whisper"
+
+
 MIGRATIONS = {"email_style_v1": _migrate_email_style, "casual_format_v1": _migrate_casual_format,
               "casual_format_v2": _migrate_casual_code, "model_defaults_v1": _migrate_model_defaults,
-              "grammar_v1": _migrate_grammar}
+              "grammar_v1": _migrate_grammar, STT_ENGINE_MARKER: _migrate_stt_engine}
 
 
 def apply_migrations(data: dict) -> bool:
@@ -482,6 +538,8 @@ class Config:
                 self._missing_keys = [f"{sec}.{k}" for sec, keys in ADDED_SECTION_KEYS.items()
                                       if isinstance(user, dict) and isinstance(user.get(sec), dict)
                                       for k in keys if k not in user[sec]]
+                if isinstance(user, dict):
+                    user = _pin_existing_engine(user)
                 self.data = deep_merge(DEFAULTS, user)
                 if apply_migrations(self.data) and isinstance(user, dict):
                     log.info("config: applied migrations %s", self.data["migrations"])

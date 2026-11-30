@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from . import __version__
 from . import styles as _styles
-from . import modeldl
+from . import modeldl, parakeet, sttmodels
 from .cleanup import list_model_choices, model_display_name, resolve_path, same_model
 from .paths import CONFIG_PATH, LOG_PATH
 
@@ -79,6 +79,8 @@ LANGUAGES = [("en", "English"), ("auto", "Auto-detect"), ("es", "Spanish"), ("fr
              ("de", "German"), ("it", "Italian"), ("pt", "Portuguese"), ("nl", "Dutch"), ("pl", "Polish"),
              ("ru", "Russian"), ("uk", "Ukrainian"), ("tr", "Turkish"), ("sv", "Swedish"),
              ("ja", "Japanese"), ("ko", "Korean"), ("zh", "Chinese"), ("hi", "Hindi"), ("ar", "Arabic")]
+
+ENGINES = [("parakeet", f"{parakeet.PARAKEET_LABEL}  (recommended)"), ("whisper", "Whisper")]
 
 MODELS = [("large-v3-turbo", "large-v3-turbo  (recommended)"),
           ("large-v3", "large-v3  (most accurate)"),
@@ -429,16 +431,35 @@ class SettingsWindow(QWidget):
 
         # --- speech recognition
         c = Card("Speech recognition")
+        self.engine_combo = _combo()
+        for code, name in ENGINES:
+            self.engine_combo.addItem(name, code)
+        # applied on its own after a confirm dialog (download, then the other model is removed), never through Save
+        self.engine_combo.activated.connect(self._engine_picked)
+        c.add_row("Speech model", f"{parakeet.PARAKEET_LABEL} is fast and accurate in 25 European languages and "
+                  "picks the language itself. Whisper knows about 100 languages and uses your dictionary words as "
+                  "hints. LocalFlow keeps one of them on disk: switching downloads the new one, and removes the old "
+                  "one once the new one works.", self.engine_combo)
+        self.speech_note = _label("", "rowDesc", wrap=True)
+        self.speech_note.setContentsMargins(0, 0, 0, 12)
+        self.speech_note.hide()
+        c.add_widget(self.speech_note)
         self.lang_combo = _combo()
         for code, name in LANGUAGES:
             self.lang_combo.addItem(name, code)
-        c.add_row("Language", "Spoken language, or let the model detect it.", self.lang_combo)
+        self.lang_combo.currentIndexChanged.connect(lambda _i: self._refresh_speech())
+        c.add_row("Language", "Whisper: the spoken language, or let it detect it. Parakeet always detects it.",
+                  self.lang_combo)
         self.model_combo = _combo()
         for code, name in MODELS:
             self.model_combo.addItem(name, code)
-        c.add_row("Model", "Whisper model. *.en models understand English only. Changing it reloads the model.",
+        c.add_row("Whisper model", "*.en models understand English only. Changing it reloads the model.",
                   self.model_combo)
         lay.addWidget(c)
+        self._speech_timer = QTimer(self)
+        self._speech_timer.setInterval(500)
+        self._speech_timer.timeout.connect(self._refresh_speech)
+        self._speech_busy = False       # a switch was running at the last refresh
 
         # --- output
         c = Card("Output")
@@ -1232,6 +1253,7 @@ class SettingsWindow(QWidget):
 
         _set_combo_data(self.lang_combo, cfg.get("stt.language", "en"))
         _set_combo_data(self.model_combo, cfg.get("stt.model", "large-v3-turbo"))
+        self.refresh_speech_model()
         _set_combo_data(self.insert_combo, cfg.get("insert.mode", "paste"))
         self.restore_sw.setChecked(bool(cfg.get("insert.restore_clipboard", True)))
         self.space_sw.setChecked(bool(cfg.get("insert.trailing_space", False)))
@@ -1462,6 +1484,86 @@ class SettingsWindow(QWidget):
         finally:
             combo.blockSignals(False)
         self._fill_reasoning()
+
+    # ----- speech model (stt.engine): switched through the app, never through Save -----
+    def _configured_engine(self) -> str:
+        e = str(self.config.get("stt.engine", "whisper") or "whisper")
+        return e if e in ("parakeet", "whisper") else "whisper"
+
+    def refresh_speech_model(self) -> None:
+        """Show the configured engine (after a switch, or a switch made from the tray)."""
+        self.engine_combo.blockSignals(True)
+        try:
+            _set_combo_data(self.engine_combo, self._configured_engine())
+        finally:
+            self.engine_combo.blockSignals(False)
+        self._refresh_speech()
+
+    def _refresh_speech(self) -> None:
+        """Note under the speech model row: a running switch, the result of the last one, or why Parakeet does not
+        fit the chosen language. Polled while a switch runs."""
+        app = self.app
+        state_fn = getattr(app, "speech_switch_state", None) if app is not None else None
+        busy = isinstance(state_fn() if callable(state_fn) else None, dict)
+        engine = self._configured_engine()
+        lang = self.lang_combo.currentData() or "en"
+        lang_name = dict(LANGUAGES).get(lang, str(lang))
+        ok_lang = parakeet.supports_language(lang)
+        i = self.engine_combo.findData("parakeet")
+        if i >= 0:
+            tag = "recommended" if ok_lang else f"no {lang_name}"
+            self.engine_combo.setItemText(i, f"{parakeet.PARAKEET_LABEL}  ({tag})")
+        self.engine_combo.setEnabled(not busy)
+        self.model_combo.setEnabled(engine == "whisper" and not busy)
+        note, err = "", False
+        if busy:
+            note = f"{app.speech_switch_text()} Dictation keeps using the current model until it is ready."
+            if not self._speech_timer.isActive():
+                self._speech_timer.start()
+        else:
+            self._speech_timer.stop()
+            if self._speech_busy:           # a switch just ended: show the new choice and how it went
+                self._speech_busy = False
+                self.engine_combo.blockSignals(True)
+                try:
+                    _set_combo_data(self.engine_combo, engine)
+                finally:
+                    self.engine_combo.blockSignals(False)
+                ok, msg = getattr(app, "_switch_result", (True, ""))
+                if msg:
+                    self._flash(msg, ok=ok)
+            if not ok_lang and engine == "parakeet":
+                note, err = (f"Parakeet does not understand {lang_name}: it covers 25 European languages. Switch the "
+                             f"speech model to Whisper to dictate in {lang_name}."), True
+            elif not ok_lang:
+                note = (f"Parakeet is not offered for {lang_name}: it covers 25 European languages, so Whisper stays "
+                        "your speech model.")
+            elif engine == "parakeet":
+                note = ("Parakeet ignores the Language and Whisper model settings below. Your dictionary words are "
+                        "matched by how they sound.")
+        self._speech_busy = busy
+        self.speech_note.setObjectName("fieldError" if err else "rowDesc")
+        repolish(self.speech_note)
+        self.speech_note.setText(note)
+        self.speech_note.setVisible(bool(note))
+
+    def _engine_picked(self, i: int) -> None:
+        engine = self.engine_combo.itemData(i)
+        cur = self._configured_engine()
+        if not engine or engine == cur and getattr(getattr(self.app, "stt", None), "ready", True):
+            return
+        if self.app is None:            # no app (demo window): just save the choice
+            self.config.set("stt.engine", engine)
+            self._refresh_speech()
+            return
+        why = self.app.select_speech_engine(engine, whisper_model=self.model_combo.currentData() or "", parent=self)
+        if why:
+            self.refresh_speech_model()         # back to the engine in use
+            if why != "cancelled":
+                self._flash(why, ok=False)
+            return
+        self._flash(f"Switching to {sttmodels.label(engine, self.model_combo.currentData() or '')}...", ok=True)
+        self._refresh_speech()
 
     def refresh_cleanup_model(self) -> None:
         """The cleanup model changed elsewhere (tray): show it and its reasoning setting."""

@@ -434,8 +434,20 @@ class StartupStatus(unittest.TestCase):
             raise RuntimeError("no model")
         self.app.stt.load = boom
         self.app._boot()
-        self.assertEqual(toasts, [("error", "LocalFlow failed to start - see log")])
+        # a speech model that fails to load says so (Parakeet: after its CPU fallback; never a Whisper download)
+        self.assertEqual(toasts, [("error", "Speech model failed to load - see log")])
         self.app._refresh_ready_status()            # a mic change later must not claim "Loading" / "Ready"
+        self.assertEqual(self.app._status, "Speech model failed to load - see log")
+
+    def test_boot_failure_outside_the_speech_model_is_still_a_startup_failure(self):
+        toasts = []
+        self.app.bridge.toast.connect(lambda st, t: toasts.append((st, t)))
+
+        def boom():
+            raise RuntimeError("no audio")
+        self.app.audio.start = boom
+        self.app._boot()
+        self.assertEqual(toasts, [("error", "LocalFlow failed to start - see log")])
         self.assertEqual(self.app._status, "Startup failed - see log")
 
     def test_mic_change_mid_boot_does_not_claim_ready(self):

@@ -26,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import styles, textproc
+from . import soundslike, styles, textproc
 from .audioutil import normalize, peak_window_rms
 
 log = logging.getLogger(__name__)
@@ -446,6 +446,7 @@ class StreamSession:
         if len(audio) >= int(0.25 * SR) and peak_window_rms(audio) >= self.silence_rms:
             res = self.stt.transcribe(normalize(audio), hotwords=self.words, initial_prompt=self._prompt() or None)
             text, ms = res.text.strip(), res.ms
+            text = soundslike.apply_for(self.stt, text, self.words)     # Parakeet only (Whisper has hotwords)
         text = textproc.apply_replacements(text, self.repl)
         self._stt_total += ms
         if kind == "tail":

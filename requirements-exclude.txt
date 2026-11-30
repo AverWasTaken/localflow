@@ -1,0 +1,4 @@
+# uv pip install --excludes: packages never installed into .venv.
+# faster-whisper asks for the CPU-only onnxruntime; it shares its folder with onnxruntime-gpu (requirements.txt), which
+# also runs on the CPU, and installing both breaks one of them.
+onnxruntime

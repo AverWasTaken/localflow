@@ -13,8 +13,9 @@
 # LocalFlow
 
 **Local push-to-talk dictation for Windows.** Hold Ctrl+Alt, talk, release: clean, punctuated text appears wherever
-your cursor is. Speech is transcribed on your own GPU with faster-whisper (large-v3-turbo), tidied up by a small local
-LLM running in llama.cpp, and pasted into the app you are using. No cloud, no account, no subscription.
+your cursor is. Speech is transcribed on your own GPU with NVIDIA Parakeet TDT 0.6B v3 (or Whisper, your choice; see
+[Speech models](#speech-models)), tidied up by a small local LLM running in llama.cpp, and pasted into the app you are
+using. No cloud, no account, no subscription.
 
 Inspired by Wispr Flow. Not affiliated.
 
@@ -131,8 +132,8 @@ The first launch on a new GPU can take about 30 seconds while CUDA compiles its 
 - An NVIDIA GPU with 6 GB of VRAM or more is recommended (RTX 20-series or newer). The speech model and the cleanup
   model both live on the GPU.
 - NVIDIA driver 580 or newer (the bundled llama.cpp build uses CUDA 13). Get it from nvidia.com/drivers.
-- About 7 GB of free disk: roughly 3 GB for the Python environment, 1.8 GB for the cleanup model, 1.6 GB for the
-  speech model, 0.6 GB for llama.cpp (4.5 GB more with the optional Qwen3.5-4B model).
+- About 7 GB of free disk: roughly 3 GB for the Python environment, 1.8 GB for the cleanup model, 0.7 GB for the
+  speech model (Parakeet; Whisper large-v3-turbo is 1.6 GB), 0.6 GB for llama.cpp (4.5 GB more with the optional Qwen3.5-4B model).
 - A microphone and an internet connection during setup. After that everything runs offline.
 
 No NVIDIA GPU? It still runs on the CPU, slower and without the AI cleanup. See [Running without a GPU](#running-without-a-gpu).
@@ -148,7 +149,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 `install.ps1` is the same script the setup program runs. It checks your system, downloads a pinned copy of
 [uv](https://docs.astral.sh/uv/) (which fetches Python 3.12 into the `python` folder), creates `.venv`, installs the
 dependencies, downloads the llama.cpp CUDA build, the fine-tuned LFM3-1.7B cleanup model (from this repository's
-GitHub release) and the Whisper model, then registers a Task Scheduler task called `LocalFlow` and starts it.
+GitHub release) and the speech model (Parakeet; Whisper for installs that already use it), then registers a Task Scheduler task called `LocalFlow` and starts it.
 Downloads from GitHub are checked against pinned SHA-256 hashes. Re-running it repairs a broken install. Flags:
 `-SkipModel` (no cleanup model now; LocalFlow downloads it on its first start), `-WithQwen` (also download
 Qwen3.5-4B Q8_0 from Hugging Face, about 4.5 GB, as a second cleanup model to pick from the tray),
@@ -173,7 +174,8 @@ attaches it to the release (`.github/workflows/release.yml`).
 ### Running without a GPU
 
 If `nvidia-smi` is missing the installer says so and carries on. At startup LocalFlow notices there is no CUDA
-device and loads `small.en` on the CPU (int8) instead of large-v3-turbo. The installer also writes a config with AI
+device and runs Parakeet on the CPU (the same int8 model; Whisper installs load `small.en` on the CPU instead of
+large-v3-turbo). The installer also writes a config with AI
 cleanup turned off, because the cleanup LLM is too slow on a CPU to be useful; the regex cleaner handles fillers and
 punctuation instead. You can switch cleanup on from the tray menu and see how it feels on your machine. If the
 llama.cpp server cannot start for any reason, dictation keeps working with the regex cleaner and the server is retried
@@ -199,12 +201,12 @@ keys is ignored: the recording keeps going and no space is typed. `handsfree_key
 Recordings under 0.3 s or silent are dropped. Utterances under 4 words skip the LLM (but still get the style's
 deterministic pass). The tray icon (a blue waveform) menu has Open LocalFlow (the Home window with your history),
 Settings, Start meeting recording, Transcribe audio file, Paste/Copy last transcript, Pause dictation, an AI cleanup
-toggle, Game mode (auto), an **Auto style by app** toggle, a microphone picker, a cleanup model picker, Open log and
+toggle, Game mode (auto), an **Auto style by app** toggle, a microphone picker, a speech model picker, a cleanup model picker, Open log and
 Quit.
 
 Snippets (Settings > Snippets): say the trigger phrase, get the expansion. Dictionary (Settings > Dictionary):
-custom words are fed to Whisper as hotwords and to the LLM as preferred spellings; replacement rules fix systematic
-mishearings.
+custom words are fed to Whisper as hotwords (Parakeet: matched by sound, see [Speech models](#speech-models)) and to
+the LLM as preferred spellings; replacement rules fix systematic mishearings.
 
 ### Microphone
 
@@ -219,6 +221,46 @@ substring of the device name (for example `"usb"`); it is used whenever a matchi
 falls back to the Windows default when it is not. `mic.device` (an exact name, set by the pickers) wins over
 `mic.match`. If a configured mic is unplugged, LocalFlow falls back to the default and switches back when the mic
 returns.
+
+## Speech models
+
+LocalFlow turns speech into text with one of two models, and keeps only that one on disk:
+
+| | Parakeet TDT 0.6B v3 (default) | Whisper |
+|---|---|---|
+| Download | about 670 MB (int8) | large-v3-turbo about 1.6 GB (other sizes in the list) |
+| Languages | 25 European languages, detected automatically: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian | about 100; pick one or auto-detect |
+| Runs on | NVIDIA GPU (ONNX Runtime, CUDA), or the CPU with the same files | NVIDIA GPU (CTranslate2), `small.en` on the CPU |
+| Dictionary words | matched by sound after transcription ("cooper netties" -> "Kubernetes") | passed to the model as hints |
+
+New installs start with Parakeet. An install updated from 1.6 or older keeps Whisper and its settings until you
+switch. If your language (Settings > General > Language) is not one of Parakeet's 25, Parakeet is not offered as the
+default and Settings says why.
+
+**Switching**: Settings > General > Speech recognition > Speech model, or tray > Speech model. A dialog shows the
+download size and that the other model will be removed. LocalFlow downloads the new model (the pill, the tray tooltip
+and Settings show the progress; an interrupted download resumes), loads it while dictation keeps using the old one,
+and only then removes the old model's files. A failed or cancelled download or load changes nothing and says so on
+screen. Only files LocalFlow downloaded itself are removed (it keeps a list in `%APPDATA%\LocalFlow\speech-models.json`):
+a Whisper model that was already in the shared Hugging Face cache, for example from another app or an older LocalFlow
+version, stays. Moving to Parakeet also removes Whisper's `small.en` CPU fallback if LocalFlow downloaded it.
+
+**What Parakeet ignores**: Whisper's Language and model settings, the dictionary hints (hotwords) and the prompt that
+carries the previous sentence into the next chunk. Dictionary replacements, the `[vocabulary]` hints for the cleanup
+model and the keep-words guard work the same on both. Instead of hotwords, Parakeet gets a "sounds-like" step: when one
+to three neighbouring words sound like a dictionary word but are spelled differently, they become the dictionary
+spelling. It is deliberately careful: it never changes a single everyday English word on its own, and never only the
+capitals of a word.
+
+**On the CPU** (no NVIDIA GPU, or game mode set to "Dictation on CPU"), Parakeet runs the same model on the CPU.
+onnx-asr's benchmark measures about 30 times real time on a fast desktop CPU (a 5 s dictation in under 0.2 s); slower
+CPUs take longer. If Parakeet cannot start on the GPU it
+tries the CPU, and if that fails too the pill says "Speech model failed to load"; it never downloads Whisper on its own.
+
+Model files: `istupakov/parakeet-tdt-0.6b-v3-onnx` at revision `8f23f0c0`, the ONNX export of
+[nvidia/parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), run with
+[onnx-asr](https://github.com/istupakov/onnx-asr) on ONNX Runtime 1.24 (CUDA 12). LocalFlow checks every file
+against its SHA-256 and keeps it in `models\parakeet-tdt-0.6b-v3-int8`.
 
 ## Styles and profiles
 
@@ -398,7 +440,7 @@ edit; your own values are kept.
 
 ```mermaid
 flowchart LR
-    A["Hold Ctrl+Alt<br/>mic audio, kept in memory"] --> B["faster-whisper<br/>large-v3-turbo on your GPU"]
+    A["Hold Ctrl+Alt<br/>mic audio, kept in memory"] --> B["Parakeet (ONNX Runtime)<br/>or Whisper, on your GPU"]
     B --> C["Local LLM cleanup<br/>llama.cpp on 127.0.0.1"]
     C --> D["Style pass + guards<br/>per-app style rules"]
     D --> E["Paste at your cursor"]
@@ -408,8 +450,9 @@ flowchart LR
 
 1. A low-level keyboard hook notices Ctrl+Alt and starts recording from your microphone. The window you are typing
    into is noted at that moment, which picks the writing style.
-2. faster-whisper (large-v3-turbo) turns speech into raw text on the GPU. Long dictations are transcribed in chunks
-   while you talk.
+2. Parakeet TDT 0.6B v3 (ONNX Runtime) or Whisper large-v3-turbo (faster-whisper) turns speech into raw text on the
+   GPU. Long dictations are transcribed in chunks while you talk. With Parakeet, dictionary words that were heard
+   as similar-sounding words are put back in their spelling.
 3. A small LLM served by llama.cpp on `127.0.0.1` removes fillers, applies corrections and punctuation, and formats
    the text in the chosen style. Guards reject output that drifts from what you said (answers, invented greetings),
    and a regex cleaner takes over when the LLM is off or its output is rejected.
@@ -443,8 +486,17 @@ The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log).
   (`CUDA_CACHE_MAXSIZE` is raised to 4 GB so the cache isn't evicted).
 - **Speech-to-text is slow (~400 ms+)**: ctranslate2 picked up an old system CUDA 12.x cuBLAS. LocalFlow preloads the
   pip `nvidia-cublas-cu12` 12.9 by path; check the log line "preloaded ...nvidia\cublas".
-- **"GPU unavailable - using CPU"**: LocalFlow fell back to small.en int8 on the CPU. Check the log for the CUDA error,
-  and that your NVIDIA driver is current.
+- **"GPU unavailable - using CPU"**: the speech model runs on the CPU (Parakeet: the same model; Whisper: small.en
+  int8). Check the log for the CUDA error, and that your NVIDIA driver is current.
+- **Parakeet does not start on the GPU** (log: "Parakeet on the GPU FAILED" or "CUDA execution provider did not
+  start"): ONNX Runtime needs the CUDA 12 / cuDNN 9 files from the `nvidia-*-cu12` packages in `.venv`. Run setup
+  again (it repairs the packages, including a CPU-only `onnxruntime` left over from older versions). Parakeet keeps
+  working on the CPU meanwhile.
+- **Speech model download failed**: the pill and the tray say so, and the log has the reason. The next start (or
+  picking the model again) resumes the download. A failed switch keeps the model you had.
+- **Parakeet misses a name**: add it to Settings > Dictionary. Parakeet has no hotwords; the sounds-like step fixes
+  close misspellings of dictionary words, and a replacement rule (heard -> wanted) fixes anything it keeps getting
+  wrong. Or switch to Whisper.
 - **Wrong microphone**: the log prints the chosen device at startup (`microphone: ...`). Change your default in Windows
   Sound settings, use tray > Microphone, or set `mic.match`.
 - **Cleanup seems off**: tray > AI cleanup toggles it; `llama-server.log` shows server problems. Port 8765 must be free
@@ -468,8 +520,9 @@ the log.
 
 Installed with the setup program: Windows Settings > Apps > Installed apps > LocalFlow > Uninstall (or Start Menu >
 LocalFlow > Uninstall LocalFlow). It stops LocalFlow, removes its startup task and deletes the program, Python,
-llama.cpp and the cleanup model. It then asks whether to also delete your settings, history, meeting transcripts
-and recordings (`%APPDATA%\LocalFlow`) and the downloaded speech models.
+llama.cpp, the cleanup model and Parakeet. It then asks whether to also delete your settings, history, meeting
+transcripts and recordings (`%APPDATA%\LocalFlow`) and the Whisper models LocalFlow downloaded into the shared Hugging
+Face cache (a model that was there before LocalFlow fetched it stays).
 
 Installed from source:
 
@@ -526,6 +579,7 @@ their own licenses:
 
 | Model | Used for | License |
 |---|---|---|
+| [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA ([ONNX export by istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx), int8) | speech-to-text (default) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | [Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) ([faster-whisper conversion](https://huggingface.co/h2oai/faster-whisper-large-v3-turbo)) | speech-to-text on the GPU | MIT |
 | [Whisper small.en](https://huggingface.co/Systran/faster-whisper-small.en) | speech-to-text on the CPU fallback | MIT |
 | [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) ([GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)) | text cleanup (optional, default before v1.2.0) | Apache 2.0 |
@@ -535,6 +589,9 @@ Python dependencies and llama.cpp keep their own licenses as well.
 
 ## Acknowledgements
 
+- NVIDIA for [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC BY 4.0), istupakov for
+  its ONNX export and [onnx-asr](https://github.com/istupakov/onnx-asr), and
+  [ONNX Runtime](https://onnxruntime.ai) for running it.
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and OpenAI's [Whisper](https://github.com/openai/whisper)
   for speech recognition, including the Silero VAD that ships with faster-whisper.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) for running the cleanup model locally.

@@ -57,7 +57,7 @@ UsePreviousTasks=yes
 RedirectionGuard=no
 
 [Messages]
-WelcomeLabel2=This will install [name/ver] on your computer.%n%nAfter copying its files, setup downloads Python, the Python packages, llama.cpp and the AI models (about 4.3 GB in total, or about 2.5 GB without the AI cleanup model, which LocalFlow then downloads when it first starts; with an NVIDIA GPU about 10 GB more for the voice that reads answers aloud). Keep the computer online until it finishes. A PowerShell window shows the progress.%n%nWindows asks for admin permission once, to add the startup task that lets LocalFlow type into apps running as administrator.
+WelcomeLabel2=This will install [name/ver] on your computer.%n%nAfter copying its files, setup downloads Python, the Python packages, llama.cpp and the AI models (about 4 GB in total, or about 2.2 GB without the AI cleanup model, which LocalFlow then downloads when it first starts; with an NVIDIA GPU about 10 GB more for the voice that reads answers aloud). Keep the computer online until it finishes. A PowerShell window shows the progress.%n%nWindows asks for admin permission once, to add the startup task that lets LocalFlow type into apps running as administrator.
 
 [Tasks]
 Name: "downloadmodel"; Description: "Download the AI cleanup model now (about 1.8 GB, recommended with an NVIDIA GPU; otherwise LocalFlow downloads it when it first starts)"; GroupDescription: "Optional downloads:"
@@ -78,6 +78,7 @@ Source: "..\scripts\launch.pyw"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\requirements-exclude.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements-tts.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
@@ -309,9 +310,24 @@ begin
   until False;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+{ Speech models LocalFlow downloaded into the shared Hugging Face cache (Whisper) are listed in
+  %APPDATA%\LocalFlow\speech-models.json; uninstall.ps1 -RemoveSpeechModels deletes exactly those (models that were
+  already in the cache before LocalFlow wanted them are not listed, so they stay). Parakeet lives in the models
+  folder of the install folder, which is always removed. Runs before the settings folder (with the list) is deleted. }
+procedure RemoveSpeechModels;
 var
-  Hub: String;
+  Params: String;
+  RC: Integer;
+begin
+  if not FileExists(ExpandConstant('{app}\uninstall.ps1')) then
+    Exit;
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\uninstall.ps1') + '" -RemoveSpeechModels';
+  if not Exec(PowerShellExe, Params, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, RC) then
+    RC := -1;
+  Log('uninstall.ps1 -RemoveSpeechModels exit code: ' + IntToStr(RC));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -320,15 +336,12 @@ begin
     DeleteUserData := False;
     if not UninstallSilent then
       DeleteUserData := MsgBox('Also delete your LocalFlow settings, history, meeting transcripts and recordings ' +
-        '(' + ExpandConstant('{userappdata}\LocalFlow') + ') and the downloaded speech models?' + #13#10 + #13#10 +
+        '(' + ExpandConstant('{userappdata}\LocalFlow') + ') and the speech models LocalFlow downloaded?' + #13#10 + #13#10 +
         'Click No to keep them, for example if you plan to install LocalFlow again.',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    if DeleteUserData then
+      RemoveSpeechModels;
   end;
   if (CurUninstallStep = usPostUninstall) and DeleteUserData then
-  begin
     DelTree(ExpandConstant('{userappdata}\LocalFlow'), True, True, True);
-    Hub := GetEnv('USERPROFILE') + '\.cache\huggingface\hub';
-    DelTree(Hub + '\models--h2oai--faster-whisper-large-v3-turbo', True, True, True);
-    DelTree(Hub + '\models--Systran--faster-whisper-small.en', True, True, True);
-  end;
 end;
