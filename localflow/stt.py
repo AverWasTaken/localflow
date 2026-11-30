@@ -22,6 +22,15 @@ os.environ.setdefault("CUDA_CACHE_DISABLE", "0")
 # A single 0.0 leaves the compression ratio check with no retry. Clean decodes still stop at 0.0.
 _TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 
+# Dictations longer than this are decoded with timestamps and full 30 s windows. Without timestamps, when the decoder
+# stops early in a window (it often does at a pause, 15-20 s into a 30 s window), faster-whisper jumps to the next
+# window and the rest of the speech is never transcribed; with timestamps it carries on from the last timestamp.
+# The short padded windows of _patch_dynamic_padding throw the timestamps off, so the decoder loops and falls back
+# through the temperatures (up to 27 s on the CPU model): long clips get the normal 30 s padding instead. Shorter
+# clips keep the faster text-only decode on padded windows: it cost no words in testing.
+TIMESTAMPS_ABOVE_S = 20.0
+_pad = threading.local()        # .full = True: pad every window to the full 30 s (set during a long-clip decode)
+
 MODEL_REPOS = {
     "large-v3-turbo": "h2oai/faster-whisper-large-v3-turbo",
     "turbo": "h2oai/faster-whisper-large-v3-turbo",
@@ -128,7 +137,7 @@ class Transcriber:
 
         def dyn(arr, length=3000, *, axis=-1):
             n = arr.shape[axis]
-            if length != 3000:
+            if length != 3000 or getattr(_pad, "full", False):
                 return orig(arr, length, axis=axis)
             tgt = min(3000, max(min_frames, int(np.ceil(n / 250.0)) * 250))
             return orig(arr, tgt, axis=axis)
@@ -247,24 +256,32 @@ class Transcriber:
         lang = None if lang in ("auto", "", None) else lang
         if self.model_name.endswith(".en"):
             lang = "en"
+        long_clip = res.duration_s > TIMESTAMPS_ABOVE_S
         kwargs = dict(
             beam_size=int(st.get("beam_size", 1)), language=lang, vad_filter=True,
             vad_parameters=dict(min_silence_duration_ms=350, speech_pad_ms=200, threshold=0.45),
             condition_on_previous_text=False, temperature=_TEMPERATURES,
             no_speech_threshold=float(st.get("no_speech_threshold", 0.6)),
             log_prob_threshold=float(st.get("log_prob_threshold", -1.0)),
-            compression_ratio_threshold=2.4, without_timestamps=True,
+            compression_ratio_threshold=2.4, without_timestamps=not long_clip,
         )
         if hotwords:
             hw = ", ".join(hotwords)
             kwargs["hotwords"] = hw
         if initial_prompt:
             kwargs["initial_prompt"] = initial_prompt
-        segs_iter, info = self.model.transcribe(audio, **kwargs)
-        segs = list(segs_iter)
+        _pad.full = long_clip
+        try:
+            segs_iter, info = self.model.transcribe(audio, **kwargs)
+            segs = list(segs_iter)          # windows are padded while this runs (the generator is lazy)
+        finally:
+            _pad.full = False
         res.language = info.language
         res.speech_s = float(getattr(info, "duration_after_vad", res.duration_s))
         res.ms = int((time.perf_counter() - t0) * 1000)
+        if long_clip:
+            log.info("stt: long clip %.1fs (%.1fs speech) decoded with timestamps: %d segments, %d words, %d ms",
+                     res.duration_s, res.speech_s, len(segs), sum(len(s.text.split()) for s in segs), res.ms)
         if not segs:
             res.dropped = "no speech (VAD)"
             return res
