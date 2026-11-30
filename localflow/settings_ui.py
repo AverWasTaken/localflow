@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -332,6 +333,10 @@ class SettingsWindow(QWidget):
         self._saved_timer.timeout.connect(lambda: self.saved_label.setText(""))
         self.show_page("home")
         self.reload()
+        # The first showEvent normally reloads again; when it follows right after this (the window was built to be
+        # shown) and nothing changed, that second pass (Styles table, another device scan) is skipped.
+        self._loaded_at: float | None = time.monotonic()
+        self._loaded_cfg = copy.deepcopy(self.config.data)
 
     # ----- navigation -----
     def _nav_changed(self, row: int) -> None:
@@ -1735,13 +1740,23 @@ class SettingsWindow(QWidget):
             enable_dark_titlebar(self)
             self._built_dark_titlebar = True
         if not e.spontaneous():
-            self.reload()
+            if not self._fresh_from_init():
+                self.reload()
+            self._loaded_at = None
         super().showEvent(e)
         self._refresh_search_status()
         if self.app is not None:
             self._search_status_timer.start()
         if not e.spontaneous():
             QTimer.singleShot(0, self.setFocus)
+
+    FRESH_S = 2.0       # a first show this soon after the constructor, with the config unchanged, skips reload()
+
+    def _fresh_from_init(self) -> bool:
+        """True when the constructor's reload() is still current: first show, soon after, config unchanged. A window
+        built ahead of time (app prebuild) is shown much later, so it reloads like any other open."""
+        return (self._loaded_at is not None and time.monotonic() - self._loaded_at < self.FRESH_S
+                and self.config.data == self._loaded_cfg)
 
     def closeEvent(self, e):
         e.ignore()

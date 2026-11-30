@@ -53,6 +53,8 @@ except Exception as _e:     # pragma: no cover - logged when the service would b
 
 AUDIO_EXTS = "wav mp3 m4a aac ogg opus flac wma webm mp4 mkv mov"
 UPDATE_NOTICE_WAIT_S = 5.0      # the "update available" pill waits at most this long for a short info pill to go
+PREBUILD_DELAY_MS = 8000        # build the LocalFlow window hidden this long after start (once nothing is busy)
+PREBUILD_RETRY_MS = 10000       # busy (starting up, dictation, job, meeting, game): look again after this long
 
 log = logging.getLogger("localflow")
 
@@ -1913,13 +1915,41 @@ class LocalFlowApp:
         self.cfg.set("auto_style", on)
         self._ov("info", "Auto style on" if on else "Auto style off (neutral)")
 
-    def show_settings(self, page: str = "general") -> None:
-        """Open the LocalFlow window on a page ("home", "transcriptions", "general", ...)."""
+    def _settings_window(self):
+        """The LocalFlow window, built on first use (or ahead of time by _prebuild_settings)."""
         if self.settings_win is None:
             from .settings_ui import SettingsWindow
             self.settings_win = SettingsWindow(self.cfg, input_device_names, autostart.is_enabled, autostart.set_enabled,
                                                get_last_ctx=lambda: self._ctx, get_default_mic=default_input_name,
                                                app=self)
+        return self.settings_win
+
+    def _prebuild_busy(self) -> bool:
+        """Something the ~1 s window build (and the device scan it starts) should not get in the way of."""
+        return bool(not self._ready or self._loading_msg or self._recording or self._fg_rids or self.gate.busy()
+                    or self._meeting_starting or self._meeting_on or self.meeting_recording or self._game_ui)
+
+    def _prebuild_settings(self) -> None:
+        """Build the LocalFlow window hidden while nothing else is going on, so the first open only has to show it.
+        Building every page takes about a second of UI time on a fresh start, which was a freeze on the first
+        tray click. Until the app has finished starting and while a model loads, a dictation or job runs, a meeting
+        records or a game is up, it checks again every few seconds; it stops once the window exists (built here or
+        opened from the tray). The window is never shown here: no taskbar entry, no focus change, and its
+        showEvent work runs on first open."""
+        if self.settings_win is not None:
+            return
+        if self._prebuild_busy():
+            QTimer.singleShot(PREBUILD_RETRY_MS, self._prebuild_settings)
+            return
+        try:
+            self._settings_window()
+            log.info("LocalFlow window built ahead of time")
+        except Exception:
+            log.exception("building the LocalFlow window ahead of time failed (it is built on first open instead)")
+
+    def show_settings(self, page: str = "general") -> None:
+        """Open the LocalFlow window on a page ("home", "transcriptions", "general", ...)."""
+        self._settings_window()
         if page:
             self.settings_win.show_page(page)     # switching pages never reloads (unsaved edits survive)
         if self.settings_win.isMinimized():
@@ -2018,6 +2048,7 @@ class LocalFlowApp:
             self.updates.start()
         except Exception:
             log.exception("update checks unavailable")
+        QTimer.singleShot(PREBUILD_DELAY_MS, self._prebuild_settings)
         log.info("LocalFlow %s started (hotkey=%s)", __version__, self.cfg.get("hotkey"))
         return self.qapp.exec()
 

@@ -1,5 +1,6 @@
-"""Opening the LocalFlow window must not freeze it: the history list builds its first page right away and the rest
-in batches, and the Settings device pickers are filled from a background scan (offscreen; nothing on screen)."""
+"""Opening the LocalFlow window must not freeze it: the window is built ahead of time while the app is idle, the
+first open runs reload() once, the history list builds its first page right away and the rest in batches, and the
+Settings device pickers are filled from a background scan (offscreen; nothing on screen)."""
 import os
 import sys
 import tempfile
@@ -195,7 +196,7 @@ class WrapLabel(Base):
         self.assertEqual(lab._hfw, {})
 
 
-class DevicePickers(Base):
+class SettingsBase(Base):
     def make(self, cfg_values: dict, slow: threading.Event | None = None):
         from localflow.config import Config
         from localflow.settings_ui import SettingsWindow
@@ -222,6 +223,8 @@ class DevicePickers(Base):
     def items(combo) -> list:
         return [combo.itemText(i) for i in range(combo.count())]
 
+
+class DevicePickers(SettingsBase):
     def test_filled_in_background_keeping_saved_picks(self):
         slow = threading.Event()
         cfg, w, calls = self.make({"mic": {"device": "Mic B"}, "meetings": {"mic": "Mic A"}}, slow)
@@ -290,6 +293,127 @@ class DevicePickers(Base):
         wait_devices(w)
         self.assertEqual(self.items(w.mic_combo), ["Auto (Windows default: none found)"])
         self.assertEqual(self.items(w.meet_mic_combo), ["Same as dictation"])
+
+
+class FirstOpenReload(SettingsBase):
+    def test_first_open_reloads_once(self):
+        from PySide6.QtCore import Qt
+        cfg, w, calls = self.make({})
+        self.assertFalse(w.isVisible())
+        self.assertFalse(w.testAttribute(Qt.WA_WState_Created))    # built hidden: no native window, no taskbar entry
+        reloads = []
+        w.reload = lambda: reloads.append(1)
+        w.show()                                            # straight after the constructor: its reload is current
+        self.assertEqual(reloads, [])
+        wait_devices(w)
+        self.assertEqual(calls["mics"], 1)                  # one device scan for the first open
+        w.hide()
+        w.show()                                            # every later open reloads
+        self.assertEqual(reloads, [1])
+
+    def test_window_built_ahead_reloads_on_first_open(self):
+        cfg, w, calls = self.make({})
+        w._loaded_at -= 60                                  # built a minute before the first open
+        reloads = []
+        w.reload = lambda: reloads.append(1)
+        w.show()
+        self.assertEqual(reloads, [1])
+
+    def test_config_change_before_first_open_reloads(self):
+        cfg, w, calls = self.make({})
+        cfg.set("insert.mode", "type", save=False)          # e.g. a tray switch right after the window was built
+        reloads = []
+        w.reload = lambda: reloads.append(1)
+        w.show()
+        self.assertEqual(reloads, [1])
+
+
+class Prebuild(unittest.TestCase):
+    """LocalFlowApp._prebuild_settings on a stand-in app (the real window build is covered above)."""
+
+    IDLE = {"_ready": True, "_loading_msg": "", "_recording": False, "_fg_rids": set(), "_meeting_starting": 0,
+            "_meeting_on": False, "meeting_recording": False, "_game_ui": False}
+    BUSY = {"_ready": False, "_loading_msg": "Loading speech model", "_recording": True, "_fg_rids": {3},
+            "_meeting_starting": 1, "_meeting_on": True, "meeting_recording": True, "_game_ui": True}
+
+    def setUp(self):
+        from localflow import app as app_mod
+        self.mod = app_mod
+        self.timers = []
+        self._qtimer = app_mod.QTimer
+        app_mod.QTimer = type("T", (), {"singleShot": staticmethod(lambda ms, fn: self.timers.append((ms, fn)))})
+        self.addCleanup(lambda: setattr(app_mod, "QTimer", self._qtimer))
+        self.built = []
+        state = {"busy": False}
+        self.state = state
+        fake = type("FakeApp", (), {})()
+        fake.settings_win = None
+        for k, v in self.IDLE.items():
+            setattr(fake, k, v)
+        fake.gate = type("G", (), {"busy": staticmethod(lambda: state["busy"])})()
+
+        def build():
+            self.built.append(1)
+            fake.settings_win = object()
+            return fake.settings_win
+        fake._settings_window = build
+        fake._prebuild_busy = lambda: app_mod.LocalFlowApp._prebuild_busy(fake)
+        fake._prebuild_settings = lambda: app_mod.LocalFlowApp._prebuild_settings(fake)
+        self.app = fake
+
+    def test_builds_when_idle(self):
+        self.app._prebuild_settings()
+        self.assertEqual(self.built, [1])
+        self.assertEqual(self.timers, [])
+        self.app._prebuild_settings()                       # already built (or opened from the tray): nothing
+        self.assertEqual(self.built, [1])
+
+    def test_waits_while_busy(self):
+        for attr in self.BUSY:
+            with self.subTest(attr):
+                self.built.clear()
+                self.timers.clear()
+                self.app.settings_win = None
+                setattr(self.app, attr, self.BUSY[attr])
+                self.app._prebuild_settings()
+                self.assertEqual(self.built, [])
+                self.assertEqual([ms for ms, _fn in self.timers], [self.mod.PREBUILD_RETRY_MS])
+                setattr(self.app, attr, self.IDLE[attr])
+                self.timers[0][1]()                         # the retry fires once it is quiet
+                self.assertEqual(self.built, [1])
+        self.state["busy"] = True                           # a foreground job holds the gate
+        self.app.settings_win = None
+        self.timers.clear()
+        self.app._prebuild_settings()
+        self.assertEqual(len(self.timers), 1)
+
+    def test_keeps_retrying_until_quiet(self):
+        self.app._meeting_on = True                         # a long meeting: no cap on the retries
+        self.app._prebuild_settings()
+        for _ in range(200):
+            self.assertEqual(len(self.timers), 1)
+            ms, fn = self.timers.pop()
+            fn()
+        self.assertEqual(self.built, [])
+        self.app._meeting_on = False
+        self.timers.pop()[1]()
+        self.assertEqual(self.built, [1])
+        self.assertEqual(self.timers, [])                   # stops once built
+
+    def test_tray_open_first_wins(self):
+        self.app._recording = True
+        self.app._prebuild_settings()
+        self.app.settings_win = "opened from the tray"      # built on demand before the retry fired
+        self.app._recording = False
+        self.timers[0][1]()
+        self.assertEqual(self.built, [])
+        self.assertEqual(len(self.timers), 1)               # and nothing more is scheduled
+
+    def test_build_error_is_not_raised(self):
+        def boom():
+            raise RuntimeError("no")
+        self.app._settings_window = boom
+        self.app._prebuild_settings()                       # logged; the window is built on first open instead
 
 
 if __name__ == "__main__":

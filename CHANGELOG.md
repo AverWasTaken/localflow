@@ -6,10 +6,12 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 
 ### Fixed
 
-- The LocalFlow window no longer freezes for a second or two when it opens. The history list on Home shows the newest
-  entries right away and adds the rest in small steps while you can already scroll and click. Opening the window again
-  is almost instant. Measured on a Windows PC with 200 history entries: the first open went from about 3.2 s to about
-  1.3 s before the window showed up, and opening it again went from about 0.55 s to about 0.15 s.
+- The LocalFlow window no longer freezes for a second or two when it opens. LocalFlow now builds the window ahead of
+  time, a few seconds after it starts (once no model is loading and you are not dictating), so the first click on the
+  tray icon only has to show it. The history list on Home shows the newest entries right away and adds the
+  rest in small steps while you can already scroll and click. Measured on a Windows PC with 200 history entries: the
+  first open went from about 3 s to about 0.3 s before the window showed up (about 1.1 s if you open it before
+  LocalFlow has finished starting up), and opening it again went from about 0.55 s to about 0.12 s.
 - Opening the window no longer waits for the list of microphones and speakers. Settings fills the device pickers in
   the background a moment later and keeps what you had selected.
 
