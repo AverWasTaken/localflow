@@ -89,6 +89,36 @@ MODELS = [("large-v3-turbo", "large-v3-turbo  (recommended)"),
           ("tiny.en", "tiny.en  (English, fastest)")]
 
 
+# Command mode search server rows: every user-visible string in one place (copy may replace these).
+SEARXNG_TITLE = "SearXNG address"
+SEARXNG_HINT = ("Tried first when set. Leave blank to auto-detect on Tailscale, or fall back to DuckDuckGo, Bing "
+                "and Wikipedia.")
+SEARXNG_PLACEHOLDER = "Auto, or http://..."
+DISCOVER_TITLE = "Find SearXNG on Tailscale"
+DISCOVER_HINT = ("Checks machines named hp, searxng or search on port 8888 (editable in config.json). Only your own "
+                 "tailnet is checked.")
+SEARCH_STATUS_TEXT = {
+    "found": "Search server: {name} on {host}",
+    "looking": "Search server: looking on Tailscale\u2026",
+    "none": "Search server: none found, using DuckDuckGo, Bing and Wikipedia",
+    "custom": "Search server: using the address above",
+    "manual": "Search server: discovery off, using DuckDuckGo, Bing and Wikipedia",
+}
+SEARCH_STATUS_MS = 2000      # status line refresh while the window is visible
+
+
+def search_status_text(st: dict | None) -> str:
+    """The Settings status line for app.search_server_status(); "" = hide it (web search off / unknown)."""
+    st = st or {}
+    tpl = SEARCH_STATUS_TEXT.get(str(st.get("state") or ""))
+    if not tpl:
+        return ""
+    try:
+        return tpl.format(name=st.get("name") or "", host=st.get("host") or "")
+    except (KeyError, IndexError, ValueError):
+        return tpl
+
+
 # wheel-safe controls live in theme.py (shared with transcripts_ui); older names kept
 _NoWheelCombo = NoWheelCombo
 _FocusWheelSpin = FocusWheelSpin
@@ -366,10 +396,22 @@ class SettingsWindow(QWidget):
         c.add_row("Search the web for questions", "Your question is sent to a search service and the top two "
                   "result pages are opened. Questions about selected text never search.", self.web_sw)
         self.searxng_edit = QLineEdit()
-        self.searxng_edit.setPlaceholderText("http://host:8888")
+        self.searxng_edit.setPlaceholderText(SEARXNG_PLACEHOLDER)
         self.searxng_edit.setFixedWidth(CONTROL_W)
-        c.add_row("SearXNG address (optional)", "Your own SearXNG server, tried first. Without one, LocalFlow uses "
-                  "DuckDuckGo, Bing and Wikipedia.", self.searxng_edit)
+        self.searxng_edit.textChanged.connect(lambda _t: self._validate_cmd())
+        c.add_row(SEARXNG_TITLE, SEARXNG_HINT, self.searxng_edit)
+        self.discover_sw = Switch()
+        discover_row = c.add_row(DISCOVER_TITLE, DISCOVER_HINT, self.discover_sw)
+        # which server a question uses now (app state = saved settings); sits under the switch's hint
+        self.search_status = _label("", role="faint")
+        self.search_status.setObjectName("searchStatus")
+        self.search_status.setWordWrap(True)
+        self.search_status.setContentsMargins(0, 3, 0, 0)
+        self.search_status.hide()
+        discover_row.layout().itemAt(0).layout().addWidget(self.search_status)
+        self._search_status_timer = QTimer(self)
+        self._search_status_timer.setInterval(SEARCH_STATUS_MS)
+        self._search_status_timer.timeout.connect(self._refresh_search_status)
         self.speak_sw = Switch()
         c.add_row("Speak answers", "Reads the answer card out loud. It stops as soon as you start a new recording "
                   "(tap the dictation keys to silence it). Uses about 2.6 GB of graphics memory while LocalFlow "
@@ -1341,6 +1383,7 @@ class SettingsWindow(QWidget):
                              "run_python": self.calc_sw.isChecked(),
                              "web_search": self.web_sw.isChecked(),
                              "searxng_url": self.searxng_edit.text().strip(),
+                             "searxng_discover": self.discover_sw.isChecked(),
                              "speak_answers": self.speak_sw.isChecked(),
                              "tts_voice": self.voice_combo.currentData() or "Ryan",
                              "tts_device": self.tts_out_combo.currentData() or "",
@@ -1368,7 +1411,9 @@ class SettingsWindow(QWidget):
         speak = on and self.ask_sw.isChecked()
         self.speak_sw.setEnabled(speak)
         self.web_sw.setEnabled(speak)                   # web search is for questions (the answer card)
-        self.searxng_edit.setEnabled(speak and self.web_sw.isChecked())
+        web = speak and self.web_sw.isChecked()
+        self.searxng_edit.setEnabled(web)
+        self.discover_sw.setEnabled(web and not self.searxng_edit.text().strip())   # automatic = empty address
         self.voice_combo.setEnabled(speak and self.speak_sw.isChecked())
         self.tts_out_combo.setEnabled(speak and self.speak_sw.isChecked())
         self.cmd_error.setText(err)
@@ -1385,6 +1430,7 @@ class SettingsWindow(QWidget):
         self.speak_sw.setChecked(bool(cfg.get("command_mode.speak_answers", True)))
         self.web_sw.setChecked(bool(cfg.get("command_mode.web_search", False)))
         self.searxng_edit.setText(str(cfg.get("command_mode.searxng_url", "") or ""))
+        self.discover_sw.setChecked(bool(cfg.get("command_mode.searxng_discover", True)))
         v = str(cfg.get("command_mode.tts_voice", "Ryan") or "Ryan")
         i = next((k for k in range(self.voice_combo.count())
                   if str(self.voice_combo.itemData(k)).lower() == v.lower()), 0)
@@ -1597,6 +1643,7 @@ class SettingsWindow(QWidget):
             self._flash(f"Save failed: {e}", ok=False)
             return False
         self._flash("✓  Saved", ok=True)
+        self._refresh_search_status()
         return True
 
     def _flash(self, text: str, ok: bool = True) -> None:
@@ -1607,7 +1654,23 @@ class SettingsWindow(QWidget):
         self.saved_label.setText(text)
         self._saved_timer.start(2600 if ok else 4500)
 
+    def _refresh_search_status(self) -> None:
+        """Status line under the Tailscale switch: hidden without an app or with web search off."""
+        st = None
+        if self.app is not None:
+            try:
+                st = self.app.search_server_status()
+            except Exception:
+                st = None
+        text = search_status_text(st)
+        self.search_status.setText(text)
+        self.search_status.setVisible(bool(text))
+
     # ----- window behaviour -----
+    def hideEvent(self, e):
+        self._search_status_timer.stop()
+        super().hideEvent(e)
+
     def showEvent(self, e):
         if not self._built_dark_titlebar:
             enable_dark_titlebar(self)
@@ -1615,6 +1678,9 @@ class SettingsWindow(QWidget):
         if not e.spontaneous():
             self.reload()
         super().showEvent(e)
+        self._refresh_search_status()
+        if self.app is not None:
+            self._search_status_timer.start()
         if not e.spontaneous():
             QTimer.singleShot(0, self.setFocus)
 

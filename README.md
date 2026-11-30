@@ -363,17 +363,32 @@ history entry is marked `[answer, web: <provider>]` with those sites.
 - **When it searches.** The local AI decides per question. Start with "search", "look up" or "google" to force a
   search ("look up the population of Canada"), or with "no web" to answer from the AI's own knowledge. Time spans,
   simple maths and calculations are still worked out locally without a search.
-- **Your own SearXNG.** Put your instance's address in **SearXNG address (optional)** (`command_mode.searxng_url`),
-  for example `http://127.0.0.1:8888` or a machine on your network. It is tried first, and its direct answers and
-  infoboxes are used before the result list. The JSON format must be enabled in its `settings.yml`
-  (`search: formats: [html, json]`).
+- **Your own SearXNG.** Put your instance's address in **SearXNG address** (`command_mode.searxng_url`), for example
+  `http://127.0.0.1:8888` or a machine on your network. It is tried first, and its direct answers and infoboxes are used
+  before the result list. Typing an address turns automatic Tailscale discovery off. The JSON format must be enabled in
+  its `settings.yml` (`search: formats: [html, json]`).
+- **Automatic Tailscale server.** When web search is on, **SearXNG address** is blank and **Find SearXNG on Tailscale**
+  (`command_mode.searxng_discover`, on by default) is on, LocalFlow looks in the background for a machine on your own
+  Tailscale network named `hp`, `searxng` or `search` (`searxng_discover_hosts`) running SearXNG on port 8888
+  (`searxng_discover_port`) with JSON output enabled. It asks the local Tailscale client (`tailscale status --json`) for
+  online machines (if the client is installed but its answer can't be read, it looks the names up through MagicDNS
+  instead; without Tailscale installed it does nothing), accepts only Tailscale addresses routed through Tailscale, and
+  checks SearXNG's `/config` page directly (no proxy, no redirects). Settings shows the server's name when found. The address is kept in memory only, never written to `config.json`, so leaving your tailnet returns to the
+  public fallbacks by itself. It checks again every 10 minutes and soon after a search fails, and a question never waits
+  for discovery. When a found server is used, your question text goes to it (its operator can see your searches, just
+  like with a typed address) and the history entry is marked `[answer, web: searxng '<name>' on Tailscale]`. Turn
+  discovery off with **Find SearXNG on Tailscale** in Settings, `"searxng_discover": false` in `config.json`, or by
+  typing your own **SearXNG address**. Discovery never runs while web search is off.
 - **Keyless fallback.** Without SearXNG, or when it does not answer, LocalFlow tries DuckDuckGo, then Bing, then
-  Wikipedia, with no account or API key. Weather questions use wttr.in.
+  Wikipedia, with no account or API key. Weather questions use wttr.in. An unreachable SearXNG server (typed or found)
+  times out after 1.5 s and is skipped for 5 minutes (30 minutes after HTTP 403, when JSON output is turned off), so the
+  fallbacks still run.
 - **When the search fails** (no connection, a timeout, nothing on topic), the question is answered from the AI's own
   knowledge as before. The whole question stays within `command_mode.timeout_s`: the search gives up after
   `search_timeout_s` (6 s) and slow pages are skipped (the answer then uses the search snippets).
-- Config keys in `command_mode`: `web_search` (false), `searxng_url` (""), `search_pages` (2), `search_page_chars`
-  (1500, text kept per page), `search_timeout_s` (6.0).
+- Config keys in `command_mode`: `web_search` (false), `searxng_url` ("", automatic), `searxng_discover` (true),
+  `searxng_discover_hosts` (`["hp", "searxng", "search"]`), `searxng_discover_port` (8888), `search_pages` (2),
+  `search_page_chars` (1500, text kept per page), `search_timeout_s` (6.0).
 
 ## Configuration and data
 
@@ -425,6 +440,10 @@ Hugging Face), which happen at install time or the first time you pick a new mod
 asks GitHub for the latest release. If you turn on [web search for questions](#web-search-for-questions) (off by
 default), the questions you ask in command mode are also sent to the search service (your own SearXNG, or
 DuckDuckGo, Bing, Wikipedia and wttr.in) and the top result pages are downloaded; your dictations are never sent.
+While web search is on and no **SearXNG address** is set, Tailscale discovery (on by default, optional) asks the local
+Tailscale client for machine names and contacts only machines on your own tailnet to check for SearXNG; when a private
+server is used, your question text goes to it and its operator can see your searches. Turn discovery off with **Find
+SearXNG on Tailscale** in Settings (`command_mode.searxng_discover`).
 
 Transcripts are kept in a local SQLite history (`%APPDATA%\LocalFlow\history.db`, last 5000 entries) so you can see
 and copy past dictations. Turn it off with `"history": {"enabled": false}` or clear it with **Clear all** in the Home window's history list.
@@ -460,6 +479,12 @@ The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log).
   rule (Settings > Styles). Tray > Auto style by app turns styles off.
 - **Streaming misbehaves**: set `"streaming": {"enabled": false}` to go back to the single pass; the log has `stream:`
   lines for every cut.
+- **Tailscale search server isn't found or used**: Settings > General > Command mode shows which search server is in
+  use. Check that **Search the web for questions** and **Find SearXNG on Tailscale** are on, **SearXNG address** is
+  blank, and Tailscale is connected. The machine's Tailscale name (its MagicDNS name, the first part of
+  `name.your-tailnet.ts.net`) must be in `command_mode.searxng_discover_hosts` (defaults: `hp`, `searxng`, `search`),
+  SearXNG must listen on `command_mode.searxng_discover_port` (default `8888`) with `json` under `search.formats` in
+  its `settings.yml`, and your tailnet's access rules must allow that port.
 
 Still stuck? [Open an issue](https://github.com/AverWasTaken/localflow/issues/new/choose) with the relevant part of
 the log.

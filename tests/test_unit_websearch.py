@@ -9,6 +9,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -425,6 +426,146 @@ class Chain(unittest.TestCase):
         s, calls = searcher({"duckduckgo": FakeResp(text=DDG_HTML)})
         out = s.search("x", cancelled=lambda: True)
         self.assertEqual((out.error, calls), ("cancelled", []))
+
+
+class TimedSession:
+    """Like FakeSession, but a route may be a callable(timeout) (to simulate a slow / dead server), and every call
+    records its timeout, redirect flag and the session's trust_env."""
+
+    def __init__(self, routes, log):
+        self.routes, self.log = routes, log
+        self.headers = {}
+        self.trust_env = True
+
+    def get(self, url, **kw):
+        self.log.append((url, kw.get("timeout"), kw.get("allow_redirects", True), self.trust_env))
+        for key, r in self.routes.items():
+            if key in url:
+                if callable(r) and not isinstance(r, FakeResp):
+                    r = r(kw.get("timeout"))
+                if isinstance(r, Exception):
+                    raise r
+                return r
+        raise ConnectionError("no route for " + url)
+
+    post = get
+
+    def close(self):
+        pass
+
+
+def dead_server(timeout):
+    """An address nobody answers: the connect attempt hangs for the whole connect timeout."""
+    connect = timeout[0] if isinstance(timeout, tuple) else timeout
+    time.sleep(connect)
+    return ws.requests.ConnectTimeout("connect timed out")
+
+
+class SearxngTimeouts(unittest.TestCase):
+    """A SearXNG server that cannot be reached (typed address or found on the tailnet) must leave the search window
+    to the fallbacks, and is skipped for a while afterwards."""
+
+    def make(self, routes, **kw):
+        calls = []
+        kw.setdefault("host_check", lambda url: True)
+        s = ws.WebSearch(session_factory=lambda: TimedSession(routes, calls), **kw)
+        return s, calls
+
+    def test_connect_timeout_is_short_and_separate(self):
+        s, calls = self.make({"10.0.0.2": FakeResp(js=SEARX_JSON)}, searxng_url="10.0.0.2:8888", timeout_s=6.0)
+        s.search("alpha")
+        connect, read = calls[0][1]
+        self.assertEqual(connect, ws.SEARXNG_CONNECT_S)
+        self.assertLess(connect, read)
+        self.assertLessEqual(read, 6.0)
+
+    def test_dead_server_leaves_time_for_the_fallbacks(self):
+        with mock.patch.object(ws, "SEARXNG_CONNECT_S", 0.2):
+            s, calls = self.make({"10.0.0.2": dead_server, "duckduckgo": FakeResp(text=DDG_HTML)},
+                                 searxng_url="http://10.0.0.2:8888", timeout_s=1.0)
+            t0 = time.monotonic()
+            out = s.search("python downloads", deadline=time.monotonic() + 1.0)
+            took = time.monotonic() - t0
+        # before: the SearXNG request had the whole window (1 s) and DuckDuckGo never ran
+        self.assertEqual((out.provider, out.tried), ("duckduckgo", ["searxng", "duckduckgo"]))
+        self.assertLess(took, 0.6)
+        calls.clear()
+        out = s.search("python downloads")          # cooldown: the dead server is not tried again
+        self.assertEqual(out.tried, ["duckduckgo"])
+        self.assertTrue(all("10.0.0.2" not in c[0] for c in calls))
+
+    def test_cooldown_ends(self):
+        s, _ = self.make({"10.0.0.2": ConnectionError("refused"), "duckduckgo": FakeResp(text=DDG_HTML)},
+                         searxng_url="http://10.0.0.2:8888")
+        s.search("python downloads")
+        self.assertEqual([n for n, _f in s.providers()][0], "duckduckgo")
+        with mock.patch.object(ws.time, "monotonic", return_value=time.monotonic() + ws.SEARXNG_COOLDOWN_S + 1):
+            self.assertEqual([n for n, _f in s.providers()][0], "searxng")
+
+    def test_json_format_off_403_cools_down(self):
+        s, _ = self.make({"10.0.0.2": FakeResp(status=403, text="Forbidden"), "duckduckgo": FakeResp(text=DDG_HTML)},
+                         searxng_url="http://10.0.0.2:8888")
+        out = s.search("python downloads")
+        self.assertEqual(out.provider, "duckduckgo")
+        self.assertEqual(s.search("python downloads").tried, ["duckduckgo"])
+
+    def test_other_errors_do_not_cool_down(self):
+        s, _ = self.make({"10.0.0.2": FakeResp(status=500), "duckduckgo": FakeResp(text=DDG_HTML)},
+                         searxng_url="http://10.0.0.2:8888")
+        s.search("python downloads")
+        self.assertEqual(s.search("python downloads").tried, ["searxng", "duckduckgo"])
+
+
+class TailnetServer(unittest.TestCase):
+    """A SearXNG server found on the tailnet (localflow.tailnet) is tried first when no address is typed."""
+    SERVER = SimpleNamespace(base_url="http://100.82.1.2:8888", name="hp search", host="hp.example.ts.net",
+                             ip="100.82.1.2")
+
+    def make(self, routes, server=None, **kw):
+        calls, down = [], []
+        kw.setdefault("host_check", lambda url: True)
+        s = ws.WebSearch(session_factory=lambda: TimedSession(routes, calls),
+                         discovered=lambda: server, on_server_down=down.append, **kw)
+        return s, calls, down
+
+    def test_used_first_by_ip_without_proxy_or_redirects(self):
+        s, calls, down = self.make({"100.82.1.2": FakeResp(js=SEARX_JSON)}, server=self.SERVER)
+        out = s.search("alpha")
+        self.assertEqual((out.provider, out.server), ("searxng", "hp search"))
+        url, timeout, redirects, trust_env = calls[0]
+        self.assertEqual(url, "http://100.82.1.2:8888/search")
+        self.assertEqual(timeout[0], ws.SEARXNG_CONNECT_S)
+        self.assertEqual((redirects, trust_env, down), (False, False, []))
+
+    def test_none_found_is_the_plain_chain(self):
+        s, _, _ = self.make({}, server=None)
+        self.assertEqual([n for n, _f in s.providers()], ["duckduckgo", "bing", "wikipedia"])
+        s, _, _ = self.make({"bing.com": FakeResp(text=BING_HTML)}, server=None)
+        self.assertEqual(s.search("python release").server, "")
+
+    def test_typed_address_wins_and_discovery_is_not_asked(self):
+        asked = []
+        s = ws.WebSearch(searxng_url="http://10.0.0.2:8888", session_factory=lambda: TimedSession({}, []),
+                         discovered=lambda: asked.append(1) or self.SERVER)
+        self.assertEqual([n for n, _f in s.providers()][0], "searxng")
+        self.assertEqual(s.providers()[0][1], s._searxng)
+        self.assertEqual(asked, [])
+
+    def test_unreachable_server_reported_and_skipped(self):
+        with mock.patch.object(ws, "SEARXNG_CONNECT_S", 0.1):
+            s, calls, down = self.make({"100.82.1.2": dead_server, "duckduckgo": FakeResp(text=DDG_HTML)},
+                                       server=self.SERVER, timeout_s=1.0)
+            out = s.search("python downloads", deadline=time.monotonic() + 1.0)
+        self.assertEqual((out.provider, out.server), ("duckduckgo", ""))
+        self.assertEqual(down, [self.SERVER])           # the finder drops it and looks again
+        self.assertEqual(s.search("python downloads").tried, ["duckduckgo"])
+
+    def test_redirect_not_followed(self):
+        s, _, down = self.make({"100.82.1.2": FakeResp(status=302, headers={"Location": "https://evil.example/"}),
+                                "duckduckgo": FakeResp(text=DDG_HTML)}, server=self.SERVER)
+        out = s.search("python downloads")
+        self.assertEqual(out.provider, "duckduckgo")
+        self.assertEqual(down, [])
 
 
 class Pages(unittest.TestCase):

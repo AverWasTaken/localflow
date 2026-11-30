@@ -20,7 +20,7 @@ import numpy as np  # noqa: E402
 
 from localflow import app as app_mod  # noqa: E402
 from localflow import cleanup, hotkey as hk  # noqa: E402
-from localflow import websearch  # noqa: E402
+from localflow import tailnet, websearch  # noqa: E402
 from localflow import winutil as w  # noqa: E402
 from localflow.config import Config  # noqa: E402
 from localflow.gate import ForegroundGate  # noqa: E402
@@ -195,6 +195,15 @@ class CountingGate(ForegroundGate):
     def end(self):
         self.ends += 1
         super().end()
+
+
+def wait_until(cond, timeout=3.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
 
 
 class AppBase(unittest.TestCase):
@@ -861,6 +870,92 @@ class WebQuestionFlow(AppBase):
         self.assertIsNot(s2, s1)
         self.assertEqual(s2.searxng_url, "http://10.0.0.2:8888")
         self.assertEqual([n for n, _f in s2.providers()][0], "searxng")
+
+    # ---- a SearXNG server on the tailnet (localflow.tailnet)
+    def fake_finder(self, server=None):
+        """Replace the app's finder with one whose discovery is faked (records each run; never a real lookup)."""
+        runs = []
+
+        def discover(hosts, port):
+            runs.append((list(hosts), port))
+            return server
+        self.app.search_finder = tailnet.ServerFinder(discover_fn=discover, interval_s=60)
+        self.addCleanup(self.app.search_finder.configure, False)
+        return runs
+
+    def test_off_by_default_no_discovery_at_all(self):
+        a = self.app
+        self.assertFalse(a.cfg.get("command_mode.web_search"))
+        self.assertTrue(a.cfg.get("command_mode.searxng_discover"))
+        self.assertEqual(a.cfg.get("command_mode.searxng_url"), "")
+        no = AssertionError("no lookup while web search is off")
+        with mock.patch.object(tailnet, "discover", side_effect=no), \
+                mock.patch.object(tailnet.subprocess, "run", side_effect=no), \
+                mock.patch.object(tailnet.socket, "getaddrinfo", side_effect=no), \
+                mock.patch.object(tailnet.requests, "Session", side_effect=no):
+            a._sync_search_discovery()
+            a._apply_config(lambda *path: True)         # any settings change
+            self.say("Who won the game last night?")
+            self.speak("command")
+        self.assertEqual(a.search_finder.status(), ("off", None))
+        self.assertEqual(a.search_server_status(), {"state": "off"})
+
+    def test_discovery_follows_the_settings(self):
+        a = self.app
+        runs = self.fake_finder()
+        self.web_on()
+        a._sync_search_discovery()
+        self.assertTrue(wait_until(lambda: runs == [(["hp", "searxng", "search"], 8888)]))
+        self.assertTrue(wait_until(lambda: a.search_server_status() == {"state": "none"}))
+        a.cfg.set("command_mode.searxng_url", "http://10.0.0.2:8888", save=False)    # a typed address: no discovery
+        a._sync_search_discovery()
+        self.assertEqual((a.search_finder.status()[0], a.search_server_status()),
+                         ("off", {"state": "custom", "url": "http://10.0.0.2:8888"}))
+        a.cfg.set("command_mode.searxng_url", "", save=False)
+        a.cfg.set("command_mode.searxng_discover", False, save=False)
+        a._sync_search_discovery()
+        self.assertEqual((a.search_finder.status()[0], a.search_server_status()), ("off", {"state": "manual"}))
+        a.cfg.set("command_mode.searxng_discover", True, save=False)
+        a.cfg.set("command_mode.searxng_discover_hosts", ["Search", "bad name"], save=False)
+        a.cfg.set("command_mode.searxng_discover_port", 9000, save=False)
+        a._sync_search_discovery()
+        self.assertTrue(wait_until(lambda: (["search"], 9000) in runs))
+        a.cfg.set("command_mode.web_search", False, save=False)
+        a._sync_search_discovery()
+        self.assertEqual(a.search_finder.status(), ("off", None))
+
+    def test_found_server_is_used_and_never_saved(self):
+        a = self.app
+        server = tailnet.Server("http://100.82.1.2:8888", "hp search", "hp.example.ts.net", "100.82.1.2")
+        self.fake_finder(server)
+        self.web_on()
+        a._sync_search_discovery()
+        self.assertTrue(wait_until(lambda: a.search_finder.current() == server))
+        self.assertEqual(a.search_server_status(), {"state": "found", "name": "hp search",
+                                                    "host": "hp.example.ts.net"})
+        s = a._web_searcher()
+        self.assertEqual(s.searxng_url, "")
+        self.assertEqual([n for n, _f in s.providers()][0], "searxng")
+        a.cfg.save()
+        saved = a.cfg.path.read_text(encoding="utf-8")
+        self.assertNotIn("100.82.1.2", saved)
+        self.assertNotIn("hp.example.ts.net", saved)
+        self.assertNotIn("hp search", saved)
+        self.assertEqual(a.cfg.get("command_mode.searxng_url"), "")
+
+    def test_found_server_named_in_history(self):
+        a = self.app
+        self.web_on()
+        self.real_cleaner(["SEARCH: super bowl 2026 winner", "The Seattle Seahawks won Super Bowl LX."])
+        fs = twa.FakeSearch([websearch.Result("Super Bowl LX - Wikipedia", "https://en.wikipedia.org/wiki/Super_Bowl_LX",
+                                              "Seattle won the Super Bowl")], server="hp search")
+        a._web_searcher = lambda: fs
+        self.say("Who won the last Super Bowl?")
+        self.speak("command")
+        raw = a.history.list()[0]["raw"]
+        self.assertIn("[answer, web: searxng 'hp search' on Tailscale]", raw)
+        self.assertEqual(a.overlay.labels[-1], "Answer · en.wikipedia.org")
+        self.assertGateIdle()
 
     def test_searched_answer_end_to_end(self):
         a = self.app
