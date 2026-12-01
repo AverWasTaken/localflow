@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from . import logsetup
 from .cleanup import STATUS_WORKING, strip_think
 from .websearch import Result, weather_location
 
@@ -344,7 +345,7 @@ class WebQuestion:
         deadline = time.monotonic() + window
         self._shown = True
         self._status(STATUS_SEARCHING)
-        log.debug("web search: query %r", query)
+        logsetup.text("web search: query %r", query)
         sources: list[Result] = []
         loc = weather_location(question)
         if loc is None:

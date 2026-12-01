@@ -12,6 +12,8 @@ from typing import Optional
 
 import numpy as np
 
+from . import logsetup
+
 log = logging.getLogger(__name__)
 
 # Blackwell (sm_120) has no precompiled CTranslate2 kernels in some wheels; the driver JIT-compiles PTX
@@ -366,7 +368,8 @@ class Transcriber:
         res.text = text
         reason = self._hallucination_reason(text, res, max_nsp, raw_text=raw_text)
         if reason:
-            res.dropped = reason
+            res.dropped = reason            # never the text itself: it ends up in the log
+            logsetup.text("stt: dropped (%s): %r", reason, text[:40])
             res.text = ""
         return res
 
@@ -474,15 +477,15 @@ class Transcriber:
             return "empty"
         low = text.lower()
         if any(s in low for s in _ALWAYS_DROP_SUBSTR) and res.speech_s < 6:
-            return f"hallucination substring ({text[:40]!r})"
+            return "hallucination substring"
         known_hallucination = n in _HALLUCINATIONS or low.strip() in _HALLUCINATIONS
         unsure = max_nsp > 0.2 or res.avg_logprob < -0.7
         if known_hallucination:
             # a genuine one-word "thank you" is plausible; only drop when the audio looks like noise
             if res.speech_s < 1.5 and unsure:
-                return f"hallucination blacklist ({text[:40]!r})"
+                return "hallucination blacklist"
             if res.speech_s < 0.7:
-                return f"hallucination blacklist/very short ({text[:40]!r})"
+                return "hallucination blacklist/very short"
         words = n.split()
         if len(words) >= 6 and len(set(words)) <= 2:
             return "repetition loop"

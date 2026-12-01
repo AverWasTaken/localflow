@@ -26,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import learn, styles, textproc
+from . import learn, logsetup, styles, textproc
 from .audioutil import normalize, peak_window_rms
 
 log = logging.getLogger(__name__)
@@ -456,7 +456,8 @@ class StreamSession:
         self._seg_log.append((a / SR, b / SR, text, ms))
         if text:
             self._prompt_src = (self._prompt_src + " " + text).strip()
-        log.info("stream: %s %.1f-%.1fs stt %d ms -> %r", kind, a / SR, b / SR, ms, text[:80])
+        log.info("stream: %s %.1f-%.1fs stt %d ms -> %d chars", kind, a / SR, b / SR, ms, len(text))
+        logsetup.text("stream: %.1f-%.1fs text: %r", a / SR, b / SR, text[:80])
         if kind == "seg" and text:
             self._on_text(text, background=True, pause_ms=pause_ms)
 
@@ -472,7 +473,8 @@ class StreamSession:
                 u.version += 1
                 u.cleaned = None
                 self._merged += 1
-                log.info("stream: correction cue %r - merging into previous unit", text[:40])
+                log.info("stream: correction cue - merging into previous unit")
+                logsetup.text("stream: correction cue %r", text[:40])
                 if background and self.incremental:
                     self._clean_q.put(len(self._units) - 1)
                 return

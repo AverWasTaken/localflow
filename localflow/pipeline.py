@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import learn, styles, textproc
+from . import learn, logsetup, styles, textproc
 from .audioutil import normalize, peak_window_rms   # noqa: F401  (re-exported for older callers/tests)
 from .cleanup import Cleaner
 from .history import History
@@ -135,12 +135,13 @@ class Pipeline:
             except Exception:
                 log.exception("history write failed")
         log.info("dictation: %.1fs audio | stt %d ms | cleanup %d ms (%s%s) | insert %d ms | total %d ms | "
-                 "style %s%s%s | %s -> %r",
+                 "style %s%s%s | %s -> %d chars",
                  dur, r["stt_ms"], r["cleanup_ms"], "llm" if r["llm"] else "regex",
                  f", {r['reason']}" if r["reason"] else "", r["insert_ms"], r["total_ms"], sctx.style,
                  f" ({sctx.rule})" if sctx.rule else "",
                  f" | {r['segments']} segments, stt total {r.get('stt_total_ms', r['stt_ms'])} ms" if streamed else "",
-                 app_exe, text[:120])
+                 app_exe, len(text))
+        logsetup.text("dictation text: %r -> %r", r["raw"][:300], text[:300])
         return r
 
     @staticmethod

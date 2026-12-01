@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap, QBrush, QPen
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
 
-from . import __version__, ask, autostart, fieldprobe, modeldl, pycalc, sounds, styles, webanswer, winutil
+from . import __version__, ask, autostart, fieldprobe, logsetup, modeldl, pycalc, sounds, styles, webanswer, winutil
 from .audio import AudioInput, default_input_name, input_device_names
 from .audioutil import normalize, peak_window_rms
 from .autocomplete import Autocomplete
@@ -152,6 +152,7 @@ class LocalFlowApp:
                  real_learn: bool = False):
         self.qapp = qapp
         self.cfg = Config()
+        logsetup.set_include_text(bool(self.cfg.get("log.include_text", False)))
         self.history = History(max_entries=int(self.cfg.get("history.max_entries", 5000)),
                                retention_days=float(self.cfg.get("history.retention_days", 0) or 0))
         # foreground (dictation / command) beats background GPU jobs: begin() at hotkey-down, end() once per begin
@@ -442,7 +443,8 @@ class LocalFlowApp:
             self._begin_audio(skip_preroll)
             self._recording = True
             self._session = None        # commands are short: single pass, no streaming
-            log.info("command recording started: app=%s title=%r", exe or "?", title[:100])
+            log.info("command recording started: app=%s", exe or "?")
+            logsetup.text("command recording window title: %r", title[:100])
         else:
             self._ctx = winutil.foreground_info()
             # style is decided from the window the user is dictating INTO, now, not at release
@@ -452,8 +454,9 @@ class LocalFlowApp:
             self._session = self._start_session()
             if self.cfg.get("insert.copy_when_no_field", True):
                 fieldprobe.warm()       # UIA thread + the focused app's provider ready before the insert-time check
-            log.info("recording started: app=%s style=%s%s title=%r", self._ctx[0] or "?", self._style.style,
-                     f" (rule: {self._style.rule})" if self._style.rule else "", self._ctx[1][:100])
+            log.info("recording started: app=%s style=%s%s", self._ctx[0] or "?", self._style.style,
+                     f" (rule: {self._style.rule})" if self._style.rule else "")
+            logsetup.text("recording window title: %r", self._ctx[1][:100])
         threading.Timer(0.12, self._show_recording, args=(rid,)).start()
 
     def _begin_audio(self, skip_preroll: bool = False) -> None:
@@ -689,7 +692,8 @@ class LocalFlowApp:
 
     def _command_failed(self, why: str, instruction: str, exe: str, title: str, dur: float,
                         output: str = "", toast: str = "", rid=None) -> None:
-        log.warning("command failed (%s): app=%s instruction=%r", why, exe or "?", instruction[:100])
+        log.warning("command failed (%s): app=%s instruction %d chars", why, exe or "?", len(instruction))
+        logsetup.text("failed command instruction: %r", instruction[:100])
         self._job_ov(rid, "error", toast or f"Command failed: {why}")
         self._snd("error")
         if instruction and self.cfg.get("history.enabled", True):
@@ -721,7 +725,8 @@ class LocalFlowApp:
                 log.info("command discarded: %s", res.dropped or "empty transcript")
                 self._job_ov(rid, "info", "No command heard")
                 return
-            log.info("command: %r (app=%s, %.1fs audio, stt %d ms)", instruction[:150], exe or "?", dur, res.ms)
+            log.info("command: %d chars (app=%s, %.1fs audio, stt %d ms)", len(instruction), exe or "?", dur, res.ms)
+            logsetup.text("command instruction: %r", instruction[:150])
             # a calculation asked without a leading question word ("if I split 147 dollars four ways how much does
             # each person pay") is a question too: the card shows the computed result instead of a typed guess; so is
             # a currency conversion ("15 USD to IDR"), which needs a web search for today's rate
@@ -777,8 +782,9 @@ class LocalFlowApp:
                                      title=title, style="command")
                 except Exception:
                     log.exception("history write failed")
-            log.info("command done: stt %d ms | llm %d ms | total %d ms | %s -> %r", res.ms, info.get("ms", 0),
-                     total_ms, exe or "?", text[:120])
+            log.info("command done: stt %d ms | llm %d ms | total %d ms | %s -> %d chars", res.ms, info.get("ms", 0),
+                     total_ms, exe or "?", len(text))
+            logsetup.text("command output: %r", text[:120])
             if info.get("calc") == "declined":      # typed from the model's memory: say so, there is no card
                 self._job_ov(rid, "info", pycalc.TYPED_NOT_CALCULATED)
             else:
@@ -921,8 +927,9 @@ class LocalFlowApp:
                                  title=title, style="command")
             except Exception:
                 log.exception("history write failed")
-        log.info("command answer (%s): llm %d ms | total %d ms | %r", "llm" if info.get("llm") else "local",
-                 info.get("ms", 0), total_ms, ans[:120])
+        log.info("command answer (%s): llm %d ms | total %d ms | %d chars", "llm" if info.get("llm") else "local",
+                 info.get("ms", 0), total_ms, len(ans))
+        logsetup.text("command answer: %r", ans[:120])
         if self._recording or self._rec_id != rid:      # a newer recording started meanwhile: its UI wins
             log.info("answer not shown: a new recording is in progress")
             return
@@ -1101,10 +1108,12 @@ class LocalFlowApp:
             self.bridge.toast.emit("error", str(e))
             return None
         except Exception as e:
-            log.exception("import_file failed for %s", path)
+            log.error("import_file failed: %s", logsetup.exc_brief(e))
+            logsetup.text("import_file failed for %s", path, exc_info=True)
             self.bridge.toast.emit("error", f"Couldn't open {name} ({type(e).__name__})")
             return None
-        log.info("transcript %s queued: %s (style=%s)", tid, path, style)
+        log.info("transcript %s queued (style=%s)", tid, style)
+        logsetup.text("transcript %s file: %s", tid, path)
         self.bridge.toast.emit("info", f"Queued for transcription: {name}")
         return tid
 
@@ -1179,7 +1188,8 @@ class LocalFlowApp:
         if state == "update":
             self._update_notice()
             return
-        log.info("notify: %s", text)
+        log.info("notify (%s)", state)
+        logsetup.text("notify: %s", text)
         self._toasts.append((state, text))
         self._flush_toasts()
 
@@ -1457,6 +1467,8 @@ class LocalFlowApp:
 
     def _apply_config(self, ch) -> None:
         try:
+            if ch("log"):
+                logsetup.set_include_text(bool(self.cfg.get("log.include_text", False)))
             if ch("command_mode"):
                 self._sync_search_discovery()
             if ch("hotkey"):

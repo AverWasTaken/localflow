@@ -6,7 +6,9 @@ body:
     attributes:
       value: |
         Thanks for reporting a bug. Security problems should be reported privately instead: see SECURITY.md.
-        Please check the log before you paste it. It can contain text you dictated.
+        New versions do not write dictated text, window titles, or commands to the log by default. Still check the
+        log before pasting it if you upgraded from an older version or turned on "Include dictated text in log" in
+        Settings > General.
   - type: textarea
     id: what-happened
     attributes:

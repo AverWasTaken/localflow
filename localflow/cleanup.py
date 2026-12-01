@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 import requests
 
-from . import ask, keepwords, learn, modeldl, pycalc, styles, textproc
+from . import ask, keepwords, learn, logsetup, modeldl, pycalc, styles, textproc
 from .paths import PROJECT_DIR, DATA_DIR, MODELS_DIR
 
 log = logging.getLogger(__name__)
@@ -1076,11 +1076,12 @@ class Cleaner:
                 sound_alike=bool(self.cfg.get("cleanup.keep_words_sound_alike", True)))
             if not reverts or fixed == out:
                 return out, ""
-            log.info("keep_words: put back %d spoken word swap(s): %s", len(reverts),
-                     "; ".join(f"{r.out_words!r} -> {r.raw_words!r}" for r in reverts))
+            log.info("keep_words: put back %d spoken word swap(s)", len(reverts))
+            logsetup.text("keep_words swaps: %s", "; ".join(f"{r.out_words!r} -> {r.raw_words!r}" for r in reverts))
             why = self._sane(raw, fixed, sd)
             if why:
-                log.warning("keep_words repair rejected by the guard (%s): %r", why, fixed[:80])
+                log.warning("keep_words repair rejected by the guard (%s)", why)
+                logsetup.text("keep_words rejected repair: %r", fixed[:80])
                 return out, "keep_words: " + why
             return fixed, ""
         except Exception:
@@ -1130,7 +1131,8 @@ class Cleaner:
                 out = self._llm(raw, sd, vocab, context)
                 why = self._sane(raw, out, sd)
                 if why:
-                    log.warning("LLM output rejected (%s): %r -> %r", why, raw[:80], out[:80])
+                    log.warning("LLM output rejected (%s): %d -> %d chars", why, len(raw), len(out))
+                    logsetup.text("LLM output rejected: %r -> %r", raw[:80], out[:80])
                     info["reason"] = "guard: " + why
                 else:
                     out, why = self._keep_words(raw, out, sd, vocab)
@@ -1300,7 +1302,8 @@ class Cleaner:
             info["finish"] = choice.get("finish_reason") or ""
             reply = strip_think((choice.get("message") or {}).get("content") or "")
             if attempt == 1 and pycalc.is_no_calc(reply):
-                log.info("calc: the model says %r is not a calculation - normal path", request[:80])
+                log.info("calc: the model says this is not a calculation - normal path")
+                logsetup.text("calc: not a calculation: %r", request[:80])
                 info["calc"] = "declined"
                 return None
             # cut off at the token limit: a code block it finished before rambling on still counts
@@ -1309,8 +1312,8 @@ class Cleaner:
             if attempt == 1 and info["finish"] != "length" and (code is None or copied):
                 # prose instead of a script, or one of the example scripts copied word for word: the model doesn't
                 # see a calculation here - normal path
-                log.info("calc: %s for %r - normal path", "no script" if code is None else "copied an example",
-                         request[:80])
+                log.info("calc: %s - normal path", "no script" if code is None else "copied an example")
+                logsetup.text("calc: declined request: %r", request[:80])
                 info["calc"] = "declined"
                 return None
             if code is None and info["finish"] == "length":
@@ -1323,7 +1326,8 @@ class Cleaner:
                 err = (f"it uses {pycalc.tidy_output(repr(_borrowed_numbers(request, code)[0]))}, which is not in the "
                        "request; use only the numbers the user said")
             else:
-                log.info("calc script (attempt %d) for %r:\n%s", attempt, request[:80], code)
+                log.info("calc script (attempt %d): %d lines", attempt, code.count("\n") + 1)
+                logsetup.text("calc script for %r:\n%s", request[:80], code)
                 left = deadline - time.perf_counter()
                 running = _DelayedStatus(on_status, pycalc.STATUS_RUNNING, pycalc.RUNNING_DELAY_S)
                 try:
@@ -1333,10 +1337,12 @@ class Cleaner:
                 if ok:
                     out = pycalc.round_noise(out, request)
                     info.update(llm=True, python=True, code=code, calc="ok")
-                    log.info("calc result: %r", out[:200])
+                    log.info("calc result: %d chars", len(out))
+                    logsetup.text("calc result: %r", out[:200])
                     return out
                 err = out
-            log.warning("calc attempt %d failed: %s", attempt, err)
+            log.warning("calc attempt %d failed", attempt)      # the error can quote the request's numbers or words
+            logsetup.text("calc attempt %d error: %s", attempt, err)
             # show it only its code (not any rambling after it) with the error
             retry = (calc_fence(code) if code is not None else reply, err)
         info["reason"] = pycalc.REASON_FAILED
@@ -1394,7 +1400,8 @@ class Cleaner:
                 info["reason"] = "nothing selected"
                 return "", info
             if _CMD_LEAK_RE.search(raw_out) or NO_SELECTION in out:     # echoed the prompt scaffolding
-                log.warning("command output rejected (prompt leaked): %r", out[:120])
+                log.warning("command output rejected (prompt leaked): %d chars", len(out))
+                logsetup.text("command output rejected: %r", out[:120])
                 info["reason"] = "bad answer from the AI model"
                 return "", info
             info["llm"] = True
