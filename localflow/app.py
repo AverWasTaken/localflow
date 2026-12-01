@@ -147,6 +147,9 @@ class Bridge(QObject):
     model_ready = Signal(str, str)                  # downloaded file name, cleanup.model_path in use before
     offer_delete = Signal(str)                      # previous model path: ask whether to delete its file
     cfg_status = Signal(object)                     # Config.status() dict when it changes (config.json trouble)
+    # another LocalFlow started (instance.py): open the window, or quit so the user can switch to that copy
+    instance_show = Signal()
+    instance_quit = Signal()
 
 
 class LocalFlowApp:
@@ -1739,6 +1742,9 @@ class LocalFlowApp:
         self.bridge.offer_delete.connect(self._ask_delete_old_model, Qt.QueuedConnection)    # after the load returns
         self.bridge.cfg_status.connect(self._on_cfg_status)
         self.tray.messageClicked.connect(self._on_balloon_clicked)
+        # emitted on the instance pipe's thread: queued, so the window opens (or the app quits) on the UI thread
+        self.bridge.instance_show.connect(lambda: self.show_settings("home"), Qt.QueuedConnection)
+        self.bridge.instance_quit.connect(self._quit_for_other_copy, Qt.QueuedConnection)
 
     def _on_cfg_status(self, st: dict) -> None:
         """Main thread: Config.status() changed. A config.json that does not parse (kept as it is, the app runs on
@@ -2077,9 +2083,29 @@ class LocalFlowApp:
                 self.tray.hide()
             self.qapp.quit()
 
+    def _quit_for_other_copy(self) -> None:
+        log.info("another LocalFlow copy asked this one to quit (the user switched to it)")
+        self.quit()
+
+    def _start_instance_server(self) -> None:
+        """Answer a second LocalFlow ("which copy are you", "open your window", "quit"): instance.py."""
+        try:
+            from . import instance
+            srv = instance.InstanceServer(on_show=self.bridge.instance_show.emit,
+                                          on_quit=self.bridge.instance_quit.emit)
+            srv.start()
+            srv.ready.wait(2.0)
+            if srv.error:
+                log.warning("instance pipe unavailable: %s", srv.error)
+            self.instance_server = srv
+        except Exception:
+            log.exception("instance pipe unavailable")
+
     # ------------------------------------------------------------------ run
     def run(self) -> int:
         self._build_tray()
+        if os.name == "nt":
+            self._start_instance_server()
         try:
             self._retire_missing_previous_default()
         except Exception:

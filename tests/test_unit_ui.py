@@ -110,6 +110,15 @@ class Window(unittest.TestCase):
         w.show_page("transcriptions")
         self.assertTrue(w.bottom_bar.isHidden())
 
+    def test_about_shows_the_program_folder(self):
+        """Two LocalFlow copies are told apart by the folder they run from (issue #11)."""
+        from PySide6.QtWidgets import QLineEdit
+        from localflow.paths import PROJECT_DIR
+        cfg, w = self.make()
+        w.show_page("about")
+        texts = [le.text() for le in w.findChildren(QLineEdit)]
+        self.assertIn(str(PROJECT_DIR), texts)
+
     def test_navigation_keeps_unsaved_edits(self):
         cfg, w = self.make()
         w.show_page("general")

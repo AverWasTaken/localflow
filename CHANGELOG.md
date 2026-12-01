@@ -36,6 +36,13 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
   change still works right away, a tray notification lets you know, and LocalFlow retries every few seconds.
 - `config.json` files saved with a UTF-8 byte order mark (BOM, such as from older Notepad) now load normally instead of
   counting as broken.
+- Starting LocalFlow while it is already running now opens its window instead of doing nothing. If a different copy
+  (from another folder or another version) is running, LocalFlow shows its folder and version and asks whether to
+  switch to this copy by stopping the running one, updating the sign-in startup task and starting this one. Older
+  copies from before this version are also detected from their running processes. Setup's last page now warns when
+  another copy is running or set to start at sign-in and includes a "Switch to this copy" checkbox; silent updates
+  started from inside LocalFlow do not show any new prompts. `stop.ps1` now reports any other running copy and its
+  folder, and Settings > About shows the folder LocalFlow is running from.
 
 ## [1.7.9] - 2026-12-01
 

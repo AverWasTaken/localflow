@@ -1,7 +1,9 @@
 """Start Menu entry point: starts LocalFlow without a console window.
 
-If the "LocalFlow" startup task runs this copy, start it through the task (elevated, no UAC prompt).
-Otherwise start this copy directly. A second instance exits on its own (single-instance mutex)."""
+If the "LocalFlow" startup task runs this copy and no LocalFlow is running, start it through the task (elevated, no
+UAC prompt). Otherwise start this copy directly: when a LocalFlow already runs, the new one asks it to open its
+window, or says which other copy runs and offers to switch (localflow/instance.py). Through the task that would not
+happen: Task Scheduler ignores a run while the task is still running."""
 import subprocess
 import sys
 from pathlib import Path
@@ -13,8 +15,8 @@ CREATE_NO_WINDOW = 0x08000000
 
 def main() -> int:
     try:
-        from localflow import autostart
-        if autostart.task_is_ours():
+        from localflow import autostart, instance
+        if not instance.mutex_taken() and autostart.task_is_ours():
             r = subprocess.run(["schtasks", "/Run", "/TN", autostart.TASK_NAME], capture_output=True,
                                creationflags=CREATE_NO_WINDOW, timeout=30)
             if r.returncode == 0:
