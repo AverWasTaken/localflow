@@ -2,6 +2,16 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Learn from your edits: fix a misheard word or name right after dictating ("Jon" to "John", "pie torch" to
+  "PyTorch") and LocalFlow remembers it. Later dictations show the fix to the cleanup model and add the corrected word
+  to Whisper's hotwords. Only spelling and mishearing fixes are learned, after you stop editing; other words, numbers,
+  grammar changes and rewrites are not. Settings > Dictionary lists what it learned and lets you remove it. On by
+  default (`learning.enabled`); it never reads password fields, private windows or the autocomplete excluded apps.
+
 ## [1.7.8] - 2026-11-30
 
 ### Fixed

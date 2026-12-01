@@ -317,6 +317,31 @@ class Window(unittest.TestCase):
         self.assertEqual(cfg.get("paste_last.hotkey"), "alt+shift+z")      # untouched
         self.assertEqual(cfg.get("meetings.max_hours"), 4)                  # deep-merged, not replaced
 
+    def test_learned_fixes(self):
+        from unittest import mock
+        from localflow import learn
+        cfg, w = self.make()
+        w.reload()
+        self.assertEqual(w.learned_list.count(), 1)                         # "Nothing learned yet"
+        self.assertFalse(w.learned_clear.isEnabled())
+        learn.store(cfg, [("Jon", "John")])
+        learn.store(cfg, [("Jon", "John"), ("pie torch", "PyTorch")])
+        w.reload()
+        self.assertTrue(w.learn_sw.isChecked())
+        self.assertEqual([w.learned_list.item(i).text() for i in range(w.learned_list.count())],
+                         ["Jon  →  John  (2×)", "pie torch  →  PyTorch"])
+        w.learned_list.item(0).setSelected(True)
+        w._remove_learned()                                                 # written at once, no Save needed
+        self.assertEqual([e["from"] for e in learn.stored(cfg)], ["pie torch"])
+        w.learn_sw.setChecked(False)
+        self.assertTrue(w.save())
+        self.assertFalse(cfg.get("learning.enabled"))
+        self.assertEqual(len(learn.stored(cfg)), 1)                         # Save keeps the list
+        with mock.patch("localflow.settings_ui._theme_confirm", return_value=True):
+            w._clear_learned()
+        self.assertEqual(learn.stored(cfg), [])
+        self.assertEqual(w.learned_list.count(), 1)
+
     def test_transcripts_unavailable(self):
         cfg, w = self.make()
         tp = w.transcripts_page

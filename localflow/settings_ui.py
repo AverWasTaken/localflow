@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from . import __version__
 from . import styles as _styles
-from . import modeldl
+from . import learn, modeldl
 from .cleanup import list_model_choices, model_display_name, resolve_path, same_model
 from .paths import CONFIG_PATH, LOG_PATH
 
@@ -732,6 +732,39 @@ class SettingsWindow(QWidget):
         rl.addLayout(r)
         c.add_widget(w)
         lay.addWidget(c)
+
+        c = Card("Learn from your edits")
+        self.learn_sw = Switch()
+        c.add_row("Learn from my fixes", "When you fix a misheard word or name right after dictating (Jon to John), "
+                  "LocalFlow spells it your way next time. Turn off to stop learning and stop using these.",
+                  self.learn_sw)
+        w = QWidget()
+        ll = QVBoxLayout(w)
+        ll.setContentsMargins(0, 8, 0, 10)
+        ll.setSpacing(10)
+        hint = QLabel("Fixes learned so far. Remove any that are wrong. Removing takes effect right away.")
+        hint.setObjectName("rowDesc")
+        hint.setWordWrap(True)
+        ll.addWidget(hint)
+        self.learned_list = QListWidget()
+        self.learned_list.setObjectName("plain")
+        self.learned_list.setMinimumHeight(120)
+        self.learned_list.setMaximumHeight(210)
+        self.learned_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.learned_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        ll.addWidget(self.learned_list)
+        r = QHBoxLayout()
+        r.setSpacing(8)
+        self.learned_rm = _btn("Remove selected", "ghostDanger", icon="trash")
+        self.learned_rm.clicked.connect(self._remove_learned)
+        self.learned_clear = _btn("Clear all", "ghostDanger")
+        self.learned_clear.clicked.connect(self._clear_learned)
+        r.addWidget(self.learned_rm)
+        r.addWidget(self.learned_clear)
+        r.addStretch(1)
+        ll.addLayout(r)
+        c.add_widget(w)
+        lay.addWidget(c)
         lay.addStretch(1)
         return sa
 
@@ -1205,6 +1238,34 @@ class SettingsWindow(QWidget):
         for it in self.words_list.selectedItems():
             self.words_list.takeItem(self.words_list.row(it))
 
+    def _reload_learned(self) -> None:
+        self.learned_list.clear()
+        entries = learn.stored(self.config)
+        for e in entries:
+            n = learn._count(e)
+            it = QListWidgetItem(f"{e['from']}  →  {e['to']}" + (f"  ({n}×)" if n > 1 else ""))
+            it.setData(Qt.UserRole, [e["from"], e["to"]])
+            self.learned_list.addItem(it)
+        if not entries:
+            it = QListWidgetItem("Nothing learned yet")
+            it.setFlags(Qt.NoItemFlags)
+            self.learned_list.addItem(it)
+        self.learned_rm.setEnabled(bool(entries))
+        self.learned_clear.setEnabled(bool(entries))
+
+    def _remove_learned(self) -> None:
+        # written straight to the config (not on Save): the learner adds to the same list in the background
+        keys = [tuple(it.data(Qt.UserRole)) for it in self.learned_list.selectedItems() if it.data(Qt.UserRole)]
+        if keys:
+            learn.remove(self.config, keys)
+            self._reload_learned()
+
+    def _clear_learned(self) -> None:
+        if _theme_confirm(self, "Clear learned fixes", "Forget every fix LocalFlow learned from your edits?",
+                          "Clear all", "This can't be undone.", danger=True):
+            learn.clear(self.config)
+            self._reload_learned()
+
     def _add_table_row(self, table: QTableWidget, a: str, b: str, edit: bool = True) -> int:
         r = table.rowCount()
         table.insertRow(r)
@@ -1321,6 +1382,8 @@ class SettingsWindow(QWidget):
         for k, v in (cfg.get("dictionary.replacements", {}) or {}).items():
             self._add_table_row(self.repl_table, str(k), str(v), edit=False)
         self.repl_table.clearSelection()
+        self.learn_sw.setChecked(bool(cfg.get("learning.enabled", True)))
+        self._reload_learned()
 
         # snippets
         self.snip_table.setRowCount(0)
@@ -1391,6 +1454,7 @@ class SettingsWindow(QWidget):
             "ui": {"overlay": self.overlay_sw.isChecked(), "sounds": self.sounds_sw.isChecked(),
                    "sound_volume": round(self.vol_slider.value() / 100.0, 2)},
             "dictionary": {"words": words, "replacements": repl},
+            "learning": {"enabled": self.learn_sw.isChecked()},     # corrections are written by learn.py only
             "snippets": snips,
             "auto_style": self.auto_sw.isChecked(),
             "profiles": profiles,

@@ -43,6 +43,8 @@ Inspired by Wispr Flow. Not affiliated.
   literal text in your editor and terminal. Fully editable.
 - Streaming transcription: long dictations are transcribed in chunks while you are still talking.
 - Custom dictionary (words and replacement rules) and snippets (say a phrase, get a block of text).
+- Learns from your fixes: correct a misheard word or name right after dictating ("Jon" to "John") and later
+  dictations spell it your way. See [Learn from your edits](#learn-from-your-edits).
 - Uses your Windows default microphone and follows it when you change it. Optional per-device override.
 - Command mode: hold Ctrl+Win and say an instruction ("make this more formal", "translate to German"). With text
   selected it rewrites the selection, otherwise it writes the answer at the cursor. Ask a question the same way
@@ -246,6 +248,31 @@ substring of the device name (for example `"usb"`); it is used whenever a matchi
 falls back to the Windows default when it is not. `mic.device` (an exact name, set by the pickers) wins over
 `mic.match`. If a configured mic is unplugged, LocalFlow falls back to the default and switches back when the mic
 returns.
+
+## Learn from your edits
+
+After a dictation is pasted, LocalFlow reads that text box once a second for 20 seconds. If you fix a word or a short
+phrase of what it just typed, and the new spelling looks or sounds like the old one ("Jon" to "John", "pie torch" to
+"PyTorch", "iphone" to "iPhone"), it remembers the fix. One fix is enough. On later dictations the most used fixes (up
+to 20) are shown to the cleanup model as a short list, and the corrected words are added to Whisper's hotwords.
+
+It learns only once you stop editing (the box reads the same twice in a row) or send the message right after the fix,
+and only from the words it just typed. It does not learn:
+
+- other changes: a different word, numbers, grammar (is/are, their/there, plurals, move/moved), very common words, or
+  a rewrite of more than a few words;
+- text you type after the dictation, or words you select and dictate over;
+- anything after you switch to another window or text box, or start the next dictation.
+
+It never reads password fields, single-line boxes (search, address bar), private browser windows, or the apps in
+`autocomplete.exclude_apps` and `learning.exclude_apps`. Changing a learned word back later ("John" to "Jon") forgets
+that fix.
+
+Settings > Dictionary > **Learn from your edits** lists what it learned, with **Remove selected** and **Clear all**.
+Its switch turns the feature off: LocalFlow then stops reading and stops using the list (the list is kept). Config
+keys: `learning.enabled`, `learning.watch_s` (20), `learning.max_prompt` (20), `learning.max_read_ms` (250: a slower
+read of the text box ends the watch, so a slow app is never held up) and `learning.exclude_apps`. The fixes are stored
+in `learning.corrections` in config.json.
 
 ## Styles and profiles
 
@@ -467,7 +494,7 @@ own in `neutral`, `casual` and `code` styles), `cleanup.keep_words_sound_alike` 
 the same as what was said; set to false to put them back too), `command_mode.web_search/searxng_url` (see
 [Web search for questions](#web-search-for-questions)), `insert.mode` ("paste" or "type"), `insert.restore_clipboard`, `ui.sounds/overlay`,
 `auto_style`, `profiles`, `process_groups`, `styles`, `abbreviations`, `streaming.*`, `dictionary`, `snippets`,
-`history.enabled`, `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
+`learning.*` (see [Learn from your edits](#learn-from-your-edits)), `history.enabled`, `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
 edit; your own values are kept.
 
 ## How it works
@@ -514,6 +541,10 @@ While web search is on and no **SearXNG address** is set, Tailscale discovery (o
 Tailscale client for machine names and contacts only machines on your own tailnet to check for SearXNG; when a private
 server is used, your question text goes to it and its operator can see your searches. Turn discovery off with **Find
 SearXNG on Tailscale** in Settings (`command_mode.searxng_discover`).
+
+[Learn from your edits](#learn-from-your-edits) (on by default) reads the text box you dictated into for 20 seconds
+after each dictation, on your machine. It keeps only the learned word pairs (`learning.corrections` in config.json);
+the text it reads is never stored or logged. Turn it off in Settings > Dictionary.
 
 Transcripts are kept in a local SQLite history (`%APPDATA%\LocalFlow\history.db`, last 5000 entries) so you can see
 and copy past dictations. Turn it off with `"history": {"enabled": false}` or clear it with **Clear all** in the Home window's history list.
@@ -587,7 +618,8 @@ localflow/           package: hotkey.py (WH_KEYBOARD_LL hook), audio.py (+ devwa
                      gamemode.py (game process watcher), gate.py (live dictation beats background GPU work),
                      home_ui.py (stats + history), history.py (SQLite history), theme.py + palette.py (UI theme),
                      recorder.py (meeting recorder), jobs.py (background transcription jobs),
-                     transcripts.py + transcripts_ui.py (transcript store and page), assistant.py (AI notes)
+                     transcripts.py + transcripts_ui.py (transcript store and page), assistant.py (AI notes),
+                     learn.py (learns misheard-word fixes from the user's edits after a dictation)
 bin/llama/           llama.cpp b12211 CUDA 13.5 build (llama-server.exe), downloaded by install.ps1
 bin/uv/              pinned uv, downloaded by install.ps1; python/ holds the Python it installs
 models/              LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf (default cleanup model), downloaded by install.ps1 or by

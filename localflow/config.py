@@ -212,6 +212,12 @@ DEFAULTS: dict[str, Any] = {
         "words": [],            # custom words/spellings -> Whisper hotwords + LLM hints
         "replacements": {},     # {"heard": "wanted"} applied after transcription (whole words, case-insens.)
     },
+    # Learn from your edits: after a dictation is pasted, the text box is read for watch_s seconds. A word you then
+    # fix with a similar-looking or same-sounding one ("Jon" -> "John") is added to corrections, and the max_prompt
+    # most used are shown to the cleanup model and Whisper on later dictations. Never in password fields, private
+    # windows, autocomplete.exclude_apps or exclude_apps here. A text read slower than max_read_ms ends the watch.
+    "learning": {"enabled": True, "watch_s": 20, "max_prompt": 20, "max_read_ms": 250, "exclude_apps": [],
+                 "corrections": []},     # [{"from", "to", "count", "last"}], written by LocalFlow
     "snippets": {},             # {"spoken trigger": "expansion text"}
     "history": {"enabled": True, "max_entries": 5000,
                 "retention_days": 0},       # delete history older than this many days (0 = keep forever)
@@ -414,7 +420,7 @@ def apply_migrations(data: dict) -> bool:
 # top-level sections introduced after v1: written into an existing config.json the first time
 PERSISTED_KEYS = {"auto_style", "profiles", "process_groups", "styles", "abbreviations", "streaming", "game_mode",
                   "command_mode", "paste_last", "meetings", "transcripts", "assistant", "autocomplete",
-                  "updates"}
+                  "updates", "learning"}
 # keys added to an existing section after it was persisted: an existing config.json that lacks one is saved once
 # (merged with the defaults, nothing else changes) so the new keys show up in the file and are easy to edit
 ADDED_SECTION_KEYS = {"command_mode": ("web_search", "searxng_url", "searxng_discover", "searxng_discover_hosts",
@@ -484,6 +490,21 @@ class Config:
             self.data = deep_merge(self.data, new_data)
         self._save_logged()
         self._notify(old)
+
+    def mutate(self, fn: Callable[[dict], Any]) -> Any:
+        """Read-modify-write under the lock: fn edits a deep copy of the data in place, which then replaces it, is
+        saved and notified (nothing happens if fn changed nothing or raised). For writers on other threads (the
+        edit learner) so a change made meanwhile by Settings or a reload is never lost. Returns fn's result."""
+        with self._lock:
+            old = copy.deepcopy(self.data)
+            new = copy.deepcopy(self.data)
+            res = fn(new)
+            if new == old:
+                return res
+            self.data = new
+        self._save_logged()
+        self._notify(old)
+        return res
 
     def _save_logged(self) -> None:
         """Save, but a locked config.json (antivirus, OneDrive, an editor) must not skip applying the change."""

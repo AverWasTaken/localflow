@@ -72,8 +72,8 @@ def apply_variant(name: str):
     if rule and not only:
         C.SYSTEM_PROMPT = orig_prompt + "\n" + rule
 
-    def build(raw, sd, vocab, context="", mode="full"):
-        msgs = orig_build(raw, sd, vocab, context, mode)
+    def build(raw, sd, vocab, context="", mode="full", corrections=None):
+        msgs = orig_build(raw, sd, vocab, context, mode, corrections=corrections)
         if only is not None and sd.get("name") not in only:
             return msgs
         if rule and only:
