@@ -33,6 +33,8 @@ _P = {
              '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2"/>',
     "download": '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     "check": '<path d="M20 6 9 17l-5-5"/>',
+    "warn": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/>'
+            '<path d="M12 17h.01"/>',
     "search": '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
     "plus": '<path d="M5 12h14"/><path d="M12 5v14"/>',
     "up": '<path d="m18 15-6-6-6 6"/>',

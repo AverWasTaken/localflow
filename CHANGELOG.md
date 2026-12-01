@@ -15,6 +15,27 @@ All notable changes to LocalFlow are listed here. Versions follow [Semantic Vers
 - Settings > General now includes a **Clear log** button in the History card that empties `localflow.log` and deletes
   its rotated copies (`localflow.log.1` to `.3`) after confirmation. Use it to remove text logged by older versions
   right away instead of waiting for about 4 MB of new log lines to roll over the old files.
+- A broken `config.json` (for example a trailing comma after a hand edit, an empty file after a power cut, invalid
+  UTF-8 or a top-level value that is not a JSON object) is no longer overwritten with defaults at startup, which used
+  to wipe hotkeys, dictionary, snippets, styles and profiles with no backup. When LocalFlow starts and finds
+  `config.json` broken, it leaves the file alone, saves a backup copy next to it (named like
+  `config.broken-20261201-153000.json`, reusing an identical copy instead of making duplicates) and runs on default
+  settings. If the file breaks while LocalFlow is running (for example an edit in progress), LocalFlow keeps your last
+  working settings without making a copy. In either case, it writes nothing to `config.json` until you fix the file or
+  use **Reset to defaults** (which also keeps a copy of whatever `config.json` holds at that moment).
+- When `config.json` has an error, a tray notification and a banner at the top of the LocalFlow window show the error
+  with its line and column, along with **Open the file** and **Reset to defaults** buttons (resetting keeps a copy of
+  the broken file). While the file is broken, changes made in the LocalFlow window or tray are temporary: they work
+  right away but are never saved. Once you fix `config.json` by hand, LocalFlow notices within about 2 seconds, loads
+  the file and replaces any temporary changes with what the file says.
+- Changing a setting from the tray or saving from the LocalFlow window no longer overwrites a hand edit to
+  `config.json`: LocalFlow now reads the file first, and Save in the window only writes the settings you changed there,
+  so hand edits to other settings made while the window was open are kept.
+- Saving `config.json` now writes to a temporary file, flushes it to disk and swaps it in, so a power cut cannot leave
+  an empty file. If a save fails (for example when antivirus or an editor locks the file, or the disk is full), your
+  change still works right away, a tray notification lets you know, and LocalFlow retries every few seconds.
+- `config.json` files saved with a UTF-8 byte order mark (BOM, such as from older Notepad) now load normally instead of
+  counting as broken.
 
 ## [1.7.9] - 2026-12-01
 

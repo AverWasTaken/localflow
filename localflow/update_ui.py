@@ -287,6 +287,10 @@ class UpdateController(QObject):
         self._ballooned.add(p.version)
         tray = getattr(self.app, "tray", None)
         if tray is not None and QSystemTrayIcon.supportsMessages():
+            try:
+                self.app._balloon_kind = "update"
+            except Exception:
+                pass
             tray.showMessage("LocalFlow update", f"LocalFlow {p.version} is available. Click to update.",
                              QSystemTrayIcon.Information, 8000)
 
@@ -335,6 +339,9 @@ class UpdateController(QObject):
         self._show("offer", activate=True)
 
     def _balloon_clicked(self) -> None:
+        kind = getattr(self.app, "_balloon_kind", "")
+        if isinstance(kind, str) and kind not in ("", "update"):
+            return                  # a click on another tray message (config.json trouble)
         if self.pending() is not None:
             self.open_offer()
         else:

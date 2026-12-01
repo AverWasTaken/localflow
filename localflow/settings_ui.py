@@ -21,19 +21,20 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from . import __version__
 from . import styles as _styles
-from . import learn, logsetup, modeldl
+from . import config_notice, learn, logsetup, modeldl
 from .cleanup import list_model_choices, model_display_name, resolve_path, same_model
+from .config import _MAP_KEYS
 from .paths import CONFIG_PATH, LOG_PATH
 
 # ---------------------------------------------------------------- theme (lives in theme.py; re-exported here)
 from .theme import (ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT_TEXT, BG, BORDER, DANGER, DARK_QSS,  # noqa: F401,E402
-                    MUTED, SIDEBAR, SURFACE, SURFACE2, TEXT, TEXT2, TEXT3, Card, Switch, _dark_palette, _url,
+                    MUTED, SIDEBAR, SURFACE, SURFACE2, TEXT, TEXT2, TEXT3, WARN, Card, Switch, _dark_palette, _url,
                     apply_theme, enable_dark_titlebar, label as _label, repolish, style_window)
 from .palette import CONTROL_W  # noqa: E402
 from .theme import KeyChip  # noqa: E402
 from .theme import FocusWheelSlider, FocusWheelSpin, NoWheelCombo  # noqa: E402
 from .theme import btn as _btn, confirm as _theme_confirm, page as _page  # noqa: E402
-from .icons import icon as _icon, mark_pixmap, muted_icon, nav_icon  # noqa: E402
+from .icons import icon as _icon, mark_pixmap, muted_icon, nav_icon, pixmap as _pixmap  # noqa: E402
 from .uifmt import (RETENTION_CHOICES, command_combo_error, fmt_chord, handsfree_key_name,  # noqa: E402
                     parse_mods)
 
@@ -201,6 +202,25 @@ def _handsfree_text(key: str) -> tuple[str, str]:
             "while you hold the keys.")
 
 
+def _form_changes(form: dict, base: dict) -> dict:
+    """The part of the collected form that differs from what the form was loaded with. Save sends only that, so
+    a hand edit of config.json (or a tray change) to a setting the user did not touch in the window is kept.
+    User maps (snippets, replacements, ...) and lists count as one value."""
+    out: dict = {}
+    for k, v in form.items():
+        b = base.get(k, _MISSING)
+        if isinstance(v, dict) and isinstance(b, dict) and k not in _MAP_KEYS:
+            sub = _form_changes(v, b)
+            if sub:
+                out[k] = sub
+        elif v != b:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+_MISSING = object()
+
+
 class SettingsWindow(QWidget):
     def __init__(self, config, get_mics: Callable[[], list], autostart_get: Callable[[], bool],
                  autostart_set: Callable[[bool], None],
@@ -282,6 +302,7 @@ class SettingsWindow(QWidget):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
+        right.addWidget(self._build_config_banner())
         right.addWidget(self.stack, 1)
         body.addLayout(right, 1)
         self._page_index: dict[str, int] = {}
@@ -338,6 +359,7 @@ class SettingsWindow(QWidget):
         # shown) and nothing changed, that second pass (Styles table, another device scan) is skipped.
         self._loaded_at: float | None = time.monotonic()
         self._loaded_cfg = copy.deepcopy(self.config.data)
+        self._refresh_config_status()
 
     # ----- navigation -----
     def _nav_changed(self, row: int) -> None:
@@ -1123,12 +1145,14 @@ class SettingsWindow(QWidget):
             self.test_result.setObjectName(name)
             repolish(self.test_result)
 
-    def _collect_profiles(self) -> list[dict] | None:
-        """Rule list for saving, or None (with a message) when a rule has an invalid title regex."""
+    def _collect_profiles(self, quiet: bool = False) -> list[dict] | None:
+        """Rule list for saving, or None (with a message unless quiet) when a rule has an invalid title regex."""
         out = []
         for i, rule in enumerate(self._rules):
             err = self._regex_error(str(rule.get("title", "") or "").strip())
             if err:
+                if quiet:
+                    return None
                 self._goto_index(self.stack.indexOf(self._styles_page))
                 self.rule_table.setCurrentCell(i, 2)
                 self._flash(f"Rule '{rule.get('name') or i + 1}': {err}", ok=False)
@@ -1160,12 +1184,116 @@ class SettingsWindow(QWidget):
         self._rules = copy.deepcopy(_styles.DEFAULT_PROFILES)
         self._rebuild_rules()
 
-    @staticmethod
-    def _open_config() -> None:
+    def _open_config(self) -> None:
+        """Open config.json in the user's default app for .json; Notepad when there is none."""
+        path = str(getattr(self.config, "path", None) or CONFIG_PATH)
         try:
-            os.startfile(str(CONFIG_PATH))  # noqa: S606
+            os.startfile(path)  # noqa: S606
         except Exception:
-            pass
+            try:
+                import subprocess
+                subprocess.Popen(["notepad.exe", path])
+            except Exception:
+                pass
+
+    # ----- config.json trouble banner (Config.status()) -----
+    def _build_config_banner(self) -> QWidget:
+        """Warning strip above every page while config.json does not parse or can't be saved. Hidden otherwise."""
+        bn = QWidget()
+        bn.setObjectName("configBanner")
+        bn.setAttribute(Qt.WA_StyledBackground, True)
+        hl = QHBoxLayout(bn)
+        hl.setContentsMargins(33, 14, 36, 14)       # 33 + the 3px amber edge lines the text up with the pages
+        hl.setSpacing(12)
+        ic = QLabel()
+        ic.setPixmap(_pixmap("warn", 18, WARN))
+        ic.setFixedSize(18, 20)
+        ic.setAlignment(Qt.AlignTop)
+        hl.addWidget(ic, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(4)
+        self.banner_title = QLabel("")
+        self.banner_title.setObjectName("bannerTitle")
+        self.banner_title.setWordWrap(True)
+        self.banner_body = QLabel("")
+        self.banner_body.setObjectName("bannerBody")
+        self.banner_body.setWordWrap(True)
+        self.banner_body.setTextFormat(Qt.PlainText)
+        self.banner_body.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.banner_body.setCursor(Qt.IBeamCursor)
+        col.addWidget(self.banner_title)
+        col.addWidget(self.banner_body)
+        btns = QHBoxLayout()
+        btns.setContentsMargins(0, 6, 0, 0)
+        btns.setSpacing(8)
+        self.banner_open = _btn(config_notice.OPEN_FILE, icon="folder")
+        self.banner_reset = _btn(config_notice.RESET, "danger")
+        self.banner_open.clicked.connect(self._open_config)
+        self.banner_reset.clicked.connect(self._reset_config)
+        btns.addWidget(self.banner_open)
+        btns.addWidget(self.banner_reset)
+        btns.addStretch(1)
+        col.addLayout(btns)
+        hl.addLayout(col, 1)
+        self.config_banner = bn
+        self._config_status: dict = {"broken": None, "save_error": None}
+        bn.hide()
+        return bn
+
+    def _refresh_config_status(self) -> None:
+        status_fn = getattr(self.config, "status", None)
+        st = None
+        if callable(status_fn):
+            try:
+                st = status_fn()
+            except Exception:
+                st = None
+        self.set_config_status(st if isinstance(st, dict) else {})
+
+    def set_config_status(self, status: dict) -> None:
+        """Show, update or hide the config.json banner for a Config.status() dict (main thread). "broken" wins
+        over "save_error"; neither hides the banner."""
+        status = dict(status or {})
+        was_broken = bool(getattr(self, "_config_status", {}).get("broken"))
+        self._config_status = {"broken": status.get("broken"), "save_error": status.get("save_error")}
+        if was_broken and not status.get("broken") and hasattr(self, "_form_cfg"):
+            # the file was fixed (or reset): the form still shows the stand-in values; a Save now would write them
+            self.reload()
+            self._loaded_cfg = copy.deepcopy(self.config.data)
+        broken, err = self._config_status["broken"], self._config_status["save_error"]
+        if broken:
+            title, body = config_notice.banner_broken(broken)
+        elif err:
+            title, body = config_notice.banner_save_failed(str(err))
+        else:
+            self.config_banner.hide()
+            return
+        self.banner_title.setText(title)
+        self.banner_body.setText(body)
+        self.banner_open.setVisible(True)
+        self.banner_reset.setVisible(bool(broken))
+        self.config_banner.show()
+
+    def _reset_config(self) -> None:
+        if not self._confirm(config_notice.RESET_CONFIRM_TITLE,
+                             config_notice.reset_confirm(self._config_status.get("broken")), config_notice.RESET):
+            return
+        try:
+            res = self.config.reset_to_defaults()
+        except Exception:
+            res = "no_copy"
+        if res is True:
+            res = "saved"
+        if res not in ("saved", "unsaved"):            # no copy could be made: nothing changed
+            self._refresh_config_status()
+            self._flash(config_notice.RESET_FAILED, ok=False)
+            return
+        self.reload()
+        self._loaded_cfg = copy.deepcopy(self.config.data)
+        self._refresh_config_status()
+        if res == "unsaved":                            # the defaults apply; writing them is retried
+            self._flash(config_notice.RESET_NOT_SAVED, warn=True)
 
     def _build_about(self) -> QWidget:
         sa, lay = _page("About")
@@ -1419,10 +1547,19 @@ class SettingsWindow(QWidget):
         self.auto_sw.setChecked(bool(cfg.get("auto_style", True)))
         self._load_styles_page()
         self.saved_label.setText("")
+        try:        # what the form shows, as Save serializes it: Save writes only what differs from it
+            self._form_cfg = self._collect(quiet=True)
+        except Exception:
+            logging.getLogger(__name__).exception("recording the form's values failed; Save writes the whole form")
+            self._form_cfg = None
 
-    def _collect(self) -> dict | None:
+    def _collect(self, quiet: bool = False) -> dict | None:
+        """The form as config data, or None when something is invalid (with a message and that page shown, unless
+        quiet: reload() uses quiet to record what the form shows, so Save can send only what was changed)."""
         mods = [k for k in ("ctrl", "alt", "shift", "win") if self.mod_boxes[k].isChecked()]
         if not mods:
+            if quiet:
+                return None
             self._flash("Pick at least one hotkey modifier", ok=False)
             self.show_page("general")
             return None
@@ -1454,10 +1591,12 @@ class SettingsWindow(QWidget):
         cmd_mods = [k for k in ("ctrl", "alt", "shift", "win") if self.cmd_boxes[k].isChecked()]
         err = self._validate_cmd()
         if cmd_on and err:
+            if quiet:
+                return None
             self._flash(err, ok=False)
             self.show_page("general")
             return None
-        profiles = self._collect_profiles()
+        profiles = self._collect_profiles(quiet)
         if profiles is None:
             return None
         return {
@@ -1720,16 +1859,28 @@ class SettingsWindow(QWidget):
                 cur = None
             if cur is None or cur != want:
                 self._autostart_set(want)
-            self.config.update(data)
+            base = getattr(self, "_form_cfg", None)
+            self.config.update(_form_changes(data, base) if isinstance(base, dict) else data)
+            if isinstance(base, dict) and self._form_cfg is base:     # not reloaded meanwhile (a live fix)
+                self._form_cfg = copy.deepcopy(data)
         except Exception as e:  # keep the window usable
             self._flash(f"Save failed: {e}", ok=False)
             return False
-        self._flash("✓  Saved", ok=True)
+        self._refresh_config_status()
+        st = self._config_status
+        if st.get("broken"):
+            self._flash(config_notice.SAVED_NOT_WRITTEN, warn=True)
+        elif st.get("save_error"):
+            self._flash(config_notice.SAVED_WRITE_FAILED, warn=True)
+        else:
+            self._flash("✓  Saved", ok=True)
         self._refresh_search_status()
         return True
 
-    def _flash(self, text: str, ok: bool = True) -> None:
-        self.saved_label.setObjectName("saved" if ok else "savedErr")
+    def _flash(self, text: str, ok: bool = True, warn: bool = False) -> None:
+        """Message in the bottom bar: green (ok), amber (warn: applied, but with a catch) or red (failed)."""
+        ok = ok and not warn
+        self.saved_label.setObjectName("savedWarn" if warn else "saved" if ok else "savedErr")
         self.saved_label.setStyleSheet("")  # force re-polish for the new objectName
         self.saved_label.style().unpolish(self.saved_label)
         self.saved_label.style().polish(self.saved_label)

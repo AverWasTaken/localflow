@@ -13,7 +13,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap, QBrush, QPen
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
 
-from . import __version__, ask, autostart, fieldprobe, logsetup, modeldl, pycalc, sounds, styles, webanswer, winutil
+from . import (__version__, ask, autostart, config_notice, fieldprobe, logsetup, modeldl, pycalc, sounds, styles,
+               webanswer, winutil)
 from .audio import AudioInput, default_input_name, input_device_names
 from .audioutil import normalize, peak_window_rms
 from .autocomplete import Autocomplete
@@ -145,6 +146,7 @@ class Bridge(QObject):
     # cleanup model switch that waited for its download (select_cleanup_model)
     model_ready = Signal(str, str)                  # downloaded file name, cleanup.model_path in use before
     offer_delete = Signal(str)                      # previous model path: ask whether to delete its file
+    cfg_status = Signal(object)                     # Config.status() dict when it changes (config.json trouble)
 
 
 class LocalFlowApp:
@@ -205,6 +207,8 @@ class LocalFlowApp:
         self._meeting_starting = 0      # meeting starts in flight (update_blocker counts them as recordings)
         self._meeting_start_lock = threading.Lock()
         self.tray: Optional[QSystemTrayIcon] = None
+        self._cfg_status_prev: dict = {"broken": None, "save_error": None}     # last Config.status() reported
+        self._balloon_kind = ""         # which tray message is up ("config" | "update"): routes a click on it
         self._status = "Starting..."
         self._ready = False
         self._fail_status = ""          # tray text of a failed speech-model load ("" = none); kept until a load works
@@ -1733,6 +1737,45 @@ class LocalFlowApp:
         self.bridge.meeting_state.connect(self._on_meeting_state)
         self.bridge.model_ready.connect(self._finish_switch)
         self.bridge.offer_delete.connect(self._ask_delete_old_model, Qt.QueuedConnection)    # after the load returns
+        self.bridge.cfg_status.connect(self._on_cfg_status)
+        self.tray.messageClicked.connect(self._on_balloon_clicked)
+
+    def _on_cfg_status(self, st: dict) -> None:
+        """Main thread: Config.status() changed. A config.json that does not parse (kept as it is, the app runs on
+        defaults or the last good values) or a save that keeps failing gets a tray message once; the LocalFlow
+        window shows a banner for as long as it lasts."""
+        prev, self._cfg_status_prev = self._cfg_status_prev, st
+        b, pb = st.get("broken"), prev.get("broken")
+        msg = None
+        if b and (not pb or pb.get("hash") != b.get("hash") or pb.get("unreadable") != b.get("unreadable")):
+            msg = config_notice.tray_broken(b)
+        elif st.get("save_error") and not prev.get("save_error"):     # also a reset whose save failed
+            msg = config_notice.tray_save_failed(st["save_error"])
+        elif pb and not b:
+            reset = time.monotonic() - getattr(self.cfg, "reset_at", 0.0) < 10
+            msg = config_notice.tray_reset() if reset else config_notice.tray_fixed()
+        if msg is not None:
+            log.info("config status: %s - %s", *msg)
+            if self.tray is not None:
+                try:
+                    icon = QSystemTrayIcon.MessageIcon.Information if (pb and not b and not st.get("save_error")) \
+                        else QSystemTrayIcon.MessageIcon.Warning
+                    self._balloon_kind = "config"
+                    self.tray.showMessage(msg[0], msg[1], icon, 20000)
+                except Exception:
+                    log.exception("tray message failed")
+        win = self.settings_win
+        if win is not None and hasattr(win, "set_config_status"):
+            try:
+                win.set_config_status(st)
+            except Exception:
+                log.exception("updating the config banner failed")
+
+    def _on_balloon_clicked(self) -> None:
+        """A click on a config.json tray message opens the LocalFlow window (its banner explains); update_ui handles
+        a click on its own "update available" message."""
+        if self._balloon_kind == "config":
+            self.show_settings("")
 
     def _on_status(self, text: str, icon: str) -> None:
         self._status_text, self._status_icon = text, icon
@@ -2042,6 +2085,8 @@ class LocalFlowApp:
         except Exception:
             log.exception("checking the cleanup model file failed")
         self.cfg.on_change(self._on_config_change)
+        self.cfg.on_status(self.bridge.cfg_status.emit)
+        self._on_cfg_status(self.cfg.status())     # config.json that did not parse at start: tell the user now
         self._sync_search_discovery()       # only looks when web search is on (background thread)
         t = QTimer()
         t.setInterval(2000)
