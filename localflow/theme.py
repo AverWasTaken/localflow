@@ -103,6 +103,11 @@ QLabel#rowTitle {{ font-weight: 400; color: {TEXT}; }}
 QLabel#rowDesc {{ color: {TEXT2}; font-size: 12px; }}
 QLabel#fieldError {{ color: {DANGER}; font-size: 12px; }}
 QLabel#saved {{ color: {SUCCESS}; font-weight: 600; }}
+QLabel#savedWarn {{ color: {WARN}; font-weight: 600; }}
+QWidget#configBanner {{ background: rgba(226,165,59,0.09); border-bottom: 1px solid rgba(226,165,59,0.32);
+    border-left: 3px solid {WARN}; }}
+QLabel#bannerTitle {{ font-weight: 600; color: {WARN}; }}
+QLabel#bannerBody {{ color: {TEXT}; }}
 QLabel#savedErr {{ color: {DANGER}; font-weight: 600; }}
 QLabel#chip {{ background: {SURFACE2}; color: {TEXT2}; border: 1px solid {BORDER_STRONG}; border-radius: {RADIUS_S}px;
     padding: 0 6px; font-size: 11px; }}

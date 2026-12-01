@@ -7,11 +7,15 @@ missing keys fall back to DEFAULTS. Editing the file by hand is picked up live
 from __future__ import annotations
 
 import copy
+import ctypes
+import hashlib
 import json
 import logging
 import os
 import threading
-from typing import Any, Callable
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 from . import styles as _styles
 from .paths import CONFIG_PATH
@@ -441,26 +445,123 @@ def deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
+# waits between replace attempts while something (antivirus, OneDrive, an editor) briefly holds config.json
+SAVE_RETRY_WAITS = (0.05, 0.1, 0.2)
+HALF_WRITTEN_WAIT_S = 0.25     # a hand edit that does not parse is read once more after this, before it counts
+_MOVEFILE_REPLACE_EXISTING, _MOVEFILE_WRITE_THROUGH = 0x1, 0x8
+
+
+class ConfigParseError(ValueError):
+    """config.json does not parse: a short reason plus the 1-based line and column (None when not known)."""
+
+    def __init__(self, reason: str, line: Optional[int] = None, col: Optional[int] = None):
+        super().__init__(reason if line is None else f"{reason} (line {line}, column {col})")
+        self.reason, self.line, self.col = reason, line, col
+
+
+class ConfigNotSaved(RuntimeError):
+    """save() refused: config.json does not parse (broken mode) or it changed on disk since it was last read."""
+
+
+def _sha(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _json_kind(v: Any) -> str:
+    if isinstance(v, list):
+        return "a list [ ]"
+    if isinstance(v, str):
+        return "a string"
+    if isinstance(v, bool) or v is None:
+        return json.dumps(v)
+    return "a number"
+
+
+def parse_config(raw: bytes) -> dict:
+    """config.json bytes -> the user's dict. Raises ConfigParseError for an empty file, text that is not UTF-8,
+    a JSON syntax error or a top level that is not an object. A UTF-8 byte order mark (older Notepad) is fine."""
+    if not raw.strip():
+        raise ConfigParseError("the file is empty", 1, 1)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        start = e.start + (3 if raw.startswith(b"\xef\xbb\xbf") else 0)
+        line = raw.count(b"\n", 0, start) + 1
+        col = start - (raw.rfind(b"\n", 0, start) + 1) + 1
+        raise ConfigParseError("it is not valid UTF-8 text", line, col) from None
+    try:
+        user = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ConfigParseError(e.msg, e.lineno, e.colno) from None
+    if not isinstance(user, dict):
+        raise ConfigParseError(f"the top level must be an object {{ ... }}, not {_json_kind(user)}", 1, 1)
+    return user
+
+
+def _replace_once(src: Path, dst: Path) -> None:
+    if os.name == "nt":
+        # MoveFileExW with WRITE_THROUGH returns only once the rename is on disk: Windows has no fsync for a
+        # folder (os.open cannot open one), so this is how the new directory entry is made durable there.
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.MoveFileExW.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+        k32.MoveFileExW.restype = ctypes.c_int
+        if not k32.MoveFileExW(str(src), str(dst), _MOVEFILE_REPLACE_EXISTING | _MOVEFILE_WRITE_THROUGH):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+    os.replace(src, dst)
+    try:
+        fd = os.open(dst.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _replace(src: Path, dst: Path, before: Optional[Callable[[], None]] = None) -> None:
+    """Atomic replace, retried a few times on PermissionError (the target is briefly open elsewhere). ``before``
+    runs ahead of every attempt and may raise to stop (save() checks the file was not edited meanwhile)."""
+    for wait in (*SAVE_RETRY_WAITS, None):
+        if before is not None:
+            before()
+        try:
+            _replace_once(src, dst)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 class Config:
+    """config.json is the source of truth. A file that does not parse is never written over: it stays as it is,
+    a copy goes to config.broken-<time>.json, the app runs on the defaults (or the last good values if it broke
+    while running) and nothing is written until the file parses again (live reload) or reset_to_defaults() runs.
+    Every write first takes over a hand edit made since the last read, so a tray toggle never loses it."""
+
     def __init__(self, path=CONFIG_PATH):
-        self.path = path
+        self.path = Path(path)
         self._lock = threading.RLock()
         self._callbacks: list[Callable[[dict, dict], None]] = []
-        self._mtime = 0.0
+        self._status_callbacks: list[Callable[[dict], None]] = []
         self.data: dict[str, Any] = copy.deepcopy(DEFAULTS)
         self._user_keys: set[str] = set()
         self._missing_keys: list[str] = []
-        self.load()
-        if not self.path.exists():
-            apply_migrations(self.data)   # fresh install: defaults are already current
-            self.save()
-        elif PERSISTED_KEYS - self._user_keys:
-            # upgrade: write newly introduced sections (profiles, styles, ...) into the file so they are editable
-            log.info("config: adding new default sections %s", sorted(PERSISTED_KEYS - self._user_keys))
-            self.save()
-        elif self._missing_keys:
-            log.info("config: adding new default keys %s", self._missing_keys)
-            self.save()
+        self._synced_hash: Optional[str] = None     # bytes last loaded or written: save() only replaces these
+        self._seen_hash: Optional[str] = None       # bytes last looked at, parsed or not: the poll skips them
+        self._seen_sig: Optional[tuple] = None      # (mtime_ns, size) of those bytes
+        self._ever_loaded = False
+        self.broken: Optional[dict] = None          # set while config.json does not parse (see _set_broken)
+        self.save_error: Optional[str] = None       # the last save failed: memory has changes the file lacks
+        self.reset_at = 0.0                         # time.monotonic() of the last reset_to_defaults()
+        with self._lock:
+            if not self.path.exists():
+                apply_migrations(self.data)   # fresh install: defaults are already current
+                self._save_logged()
+            elif self._load_locked(at_start=True):
+                self._upgrade_locked()
+            self._last_status = self.status()
 
     # ----- access -----
     def get(self, dotted: str, default: Any = None) -> Any:
@@ -475,99 +576,343 @@ class Config:
         return self.data[k]
 
     def set(self, dotted: str, value: Any, save: bool = True) -> None:
-        with self._lock:
-            old = copy.deepcopy(self.data)
-            cur = self.data
+        def fn(d: dict) -> dict:
+            cur = d
             parts = dotted.split(".")
             for p in parts[:-1]:
                 cur = cur.setdefault(p, {})
             cur[parts[-1]] = value
-        if save:
-            self._save_logged()
-        self._notify(old)
+            return d
+        self._commit(fn, save)
 
     def update(self, new_data: dict) -> None:
         """Deep-merge new_data (full replace for replacements/snippets) and persist."""
-        with self._lock:
-            old = copy.deepcopy(self.data)
-            self.data = deep_merge(self.data, new_data)
-        self._save_logged()
-        self._notify(old)
+        self._commit(lambda d: deep_merge(d, new_data))
 
     def mutate(self, fn: Callable[[dict], Any]) -> Any:
         """Read-modify-write under the lock: fn edits a deep copy of the data in place, which then replaces it, is
         saved and notified (nothing happens if fn changed nothing or raised). For writers on other threads (the
         edit learner) so a change made meanwhile by Settings or a reload is never lost. Returns fn's result."""
+        out: list = []
+
+        def wrap(d: dict) -> dict:
+            out.append(fn(d))
+            return d
+        self._commit(wrap, skip_if_same=True)
+        return out[0] if out else None
+
+    def _commit(self, fn: Callable[[dict], dict], save: bool = True, skip_if_same: bool = False) -> None:
+        """Apply fn to a copy of the data, save, notify. A hand edit saved since the last read is taken over first
+        (the change lands on top of it instead of writing over it). A failed save keeps the change in memory and
+        listeners still hear of it; save_error is set and the 2 s poll retries until the file has it too."""
         with self._lock:
             old = copy.deepcopy(self.data)
-            new = copy.deepcopy(self.data)
-            res = fn(new)
-            if new == old:
-                return res
-            self.data = new
-        self._save_logged()
-        self._notify(old)
-        return res
-
-    def _save_logged(self) -> None:
-        """Save, but a locked config.json (antivirus, OneDrive, an editor) must not skip applying the change."""
-        try:
-            self.save()
-        except Exception:
-            log.exception("saving config failed - the change applies now but may not survive a restart")
+            self._refresh_locked()
+            err: Optional[BaseException] = None
+            try:
+                new = fn(copy.deepcopy(self.data))
+            except Exception as e:                  # nothing is applied; a hand edit taken over is still told
+                err, new = e, self.data
+            if err is not None or (skip_if_same and new == self.data):
+                changed = self.data != old          # only the hand edit came in
+            else:
+                self.data = new
+                changed = True
+                if save:
+                    self._save_logged()
+            snap = copy.deepcopy(self.data) if changed else None
+        if changed:
+            self._notify(old, snap)
+        self._flush_status()
+        if err is not None:
+            raise err
 
     # ----- persistence -----
     def load(self) -> bool:
+        """Read config.json now (see _load_locked). Listeners are not notified; reload_if_changed() does that."""
         with self._lock:
+            ok = self._load_locked()
+        self._flush_status()
+        return ok
+
+    def _read(self) -> tuple[bytes, tuple]:
+        st = self.path.stat()
+        return self.path.read_bytes(), (st.st_mtime_ns, st.st_size)
+
+    def _load_locked(self, raw: Optional[bytes] = None, sig: Optional[tuple] = None, at_start: bool = False) -> bool:
+        """Parse config.json and take it over; True when it loaded. Migrations run only on a file that parsed.
+        A file that does not parse (or cannot be read) puts the config in broken mode instead."""
+        if raw is None:
             try:
-                if not self.path.exists():
-                    return False
-                self._mtime = self.path.stat().st_mtime
-                with open(self.path, "r", encoding="utf-8") as f:
-                    user = json.load(f)
-                self._user_keys = set(user) if isinstance(user, dict) else set()
-                self._missing_keys = [f"{sec}.{k}" for sec, keys in ADDED_SECTION_KEYS.items()
-                                      if isinstance(user, dict) and isinstance(user.get(sec), dict)
-                                      for k in keys if k not in user[sec]]
-                self.data = deep_merge(DEFAULTS, user)
-                if apply_migrations(self.data) and isinstance(user, dict):
-                    log.info("config: applied migrations %s", self.data["migrations"])
-                    self.save()
-                return True
-            except Exception:
-                log.exception("failed to read config; keeping previous values")
+                raw, sig = self._read()
+            except FileNotFoundError:
                 return False
+            except OSError as e:
+                if at_start:            # nothing loaded yet: do not write defaults over a file we could not read
+                    self._set_broken(None, f"it could not be read ({e.strerror or e})", None, None, unreadable=True)
+                else:
+                    log.warning("config.json could not be read (%s); trying again later", e)
+                return False
+        h = _sha(raw)
+        self._seen_hash, self._seen_sig = h, sig
+        try:
+            user = parse_config(raw)
+            data = deep_merge(DEFAULTS, user)
+            migrated = apply_migrations(data)
+        except ConfigParseError as e:
+            self._set_broken(raw, e.reason, e.line, e.col)
+            return False
+        except Exception as e:      # a migration choking on an odd value: treated like a file that does not parse
+            log.exception("config.json could not be applied")
+            self._set_broken(raw, f"{type(e).__name__}: {e}", None, None)
+            return False
+        if self.save_error is not None:
+            log.warning("config.json changed on disk while a save was failing; the file's values win")
+        if self.broken is not None:
+            log.info("config.json parses again; loaded it")
+        self.data = data
+        self._synced_hash = h
+        self._ever_loaded = True
+        self.broken = None
+        self.save_error = None
+        self._user_keys = set(user)
+        self._missing_keys = [f"{sec}.{k}" for sec, keys in ADDED_SECTION_KEYS.items()
+                              if isinstance(user.get(sec), dict) for k in keys if k not in user[sec]]
+        if migrated:
+            log.info("config: applied migrations %s", self.data["migrations"])
+            self._save_logged()
+        return True
+
+    def _upgrade_locked(self) -> None:
+        if PERSISTED_KEYS - self._user_keys:
+            # upgrade: write newly introduced sections (profiles, styles, ...) into the file so they are editable
+            log.info("config: adding new default sections %s", sorted(PERSISTED_KEYS - self._user_keys))
+            self._save_logged()
+        elif self._missing_keys:
+            log.info("config: adding new default keys %s", self._missing_keys)
+            self._save_logged()
+
+    def _set_broken(self, raw: Optional[bytes], reason: str, line: Optional[int], col: Optional[int],
+                    unreadable: bool = False) -> None:
+        # The copy guards the file LocalFlow found at start (it runs on the defaults and a reset would replace
+        # it): one per episode, reused across restarts. A file that breaks while running (an edit in progress) is
+        # not copied; reset_to_defaults() copies whatever is there before it writes.
+        prev = self.broken
+        backup = prev.get("backup") if prev else None
+        if raw is not None and backup is None and not self._ever_loaded:
+            b = self._backup(raw)
+            backup = str(b) if b else None
+        info = {"path": str(self.path), "backup": backup, "reason": reason, "line": line, "col": col,
+                "defaults": not self._ever_loaded, "unreadable": unreadable,
+                "hash": _sha(raw) if raw is not None else None}
+        if info != self.broken:
+            where = f" at line {line}, column {col}" if line else ""
+            log.error("config.json does not parse (%s%s): kept as it is, copy: %s; running on %s and not saving "
+                      "until it is fixed or reset", reason, where, backup or "none",
+                      "the defaults" if info["defaults"] else "the last good values")
+        self.broken = info
+
+    def _backup(self, raw: bytes) -> Optional[Path]:
+        """Keep the bytes of a config.json that does not parse as <stem>.broken-<time><suffix> next to it. An
+        identical copy made earlier (an earlier start) is reused instead of piling up new ones."""
+        stem, suffix = self.path.stem, self.path.suffix
+        try:
+            for p in sorted(self.path.parent.glob(f"{stem}.broken-*{suffix}")):
+                try:
+                    if p.stat().st_size == len(raw) and p.read_bytes() == raw:
+                        return p
+                except OSError:
+                    continue
+            ts = time.strftime("%Y%m%d-%H%M%S")
+            dest, n = self.path.with_name(f"{stem}.broken-{ts}{suffix}"), 2
+            while dest.exists():
+                dest, n = self.path.with_name(f"{stem}.broken-{ts}-{n}{suffix}"), n + 1
+            with open(dest, "xb") as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+            return dest
+        except OSError:
+            log.exception("could not save a copy of the config.json that does not parse")
+            return None
+
+    def _refresh_locked(self) -> bool:
+        """Take over config.json if its bytes changed since we last looked. True when it loaded."""
+        try:
+            raw, sig = self._read()
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            if self.broken is not None and self.broken.get("unreadable"):
+                return self._load_locked(at_start=True)
+            log.warning("config.json could not be read (%s); trying again later", e)
+            return False
+        h = _sha(raw)
+        if h == self._seen_hash and not (self.broken and self.broken.get("unreadable")):
+            self._seen_sig = sig
+            return False
+        try:
+            parse_config(raw)
+        except ConfigParseError:
+            # an editor may be halfway through writing (truncated, then filled): look again a moment later
+            time.sleep(HALF_WRITTEN_WAIT_S)
+            try:
+                raw, sig = self._read()
+            except OSError:
+                pass
+        was_broken = self.broken is not None
+        loaded = self._load_locked(raw, sig)
+        if loaded and was_broken:
+            self._upgrade_locked()      # the start-up upgrade save was skipped while the file did not parse
+        return loaded
 
     def save(self) -> None:
+        """Write the data: temp file, flush + fsync, then an atomic replace (retried while the file is briefly held).
+        Raises ConfigNotSaved while config.json does not parse, or when the file changed on disk since it was last
+        read or written (a hand edit would be lost; set() / update() / mutate() take such an edit over first)."""
         with self._lock:
+            if self.broken is not None:
+                raise ConfigNotSaved("config.json does not parse; fix it or reset it to the defaults first")
+            text = json.dumps(self.data, indent=2, ensure_ascii=False)
+            raw = text.replace("\n", os.linesep).encode("utf-8")      # same bytes the old text-mode write gave
             tmp = self.path.with_suffix(".tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=2, ensure_ascii=False)
-            os.replace(tmp, self.path)
-            self._mtime = self.path.stat().st_mtime
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(raw)
+                    f.flush()
+                    os.fsync(f.fileno())
+                _replace(tmp, self.path, self._check_unchanged_locked)
+            except BaseException:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
+            st = self.path.stat()
+            self._synced_hash = self._seen_hash = _sha(raw)
+            self._seen_sig = (st.st_mtime_ns, st.st_size)
+
+    def _check_unchanged_locked(self) -> None:
+        """Raise ConfigNotSaved when config.json holds other bytes than the ones last loaded or written."""
+        try:
+            cur = self.path.read_bytes()
+        except FileNotFoundError:
+            return                              # deleted: writing it again loses nothing
+        if _sha(cur) != self._synced_hash:
+            raise ConfigNotSaved("config.json changed on disk since it was last read")
+
+    def _save_logged(self) -> bool:
+        """Save, but a locked config.json (antivirus, OneDrive, an editor) must not skip applying the change: it
+        stays in memory, save_error says so and reload_if_changed() retries. While the file does not parse the
+        change applies in memory only. True when the file was written."""
+        if self.broken is not None:
+            log.info("config.json does not parse: the change applies now but is not written to the file")
+            return False
+        try:
+            self.save()
+        except Exception as e:
+            if self.save_error is None:
+                log.exception("saving config failed - the change applies now; retrying every few seconds")
+            self.save_error = str(e) or type(e).__name__
+            return False
+        if self.save_error is not None:
+            log.info("config saved after an earlier failure")
+            self.save_error = None
+        return True
 
     def reload_if_changed(self) -> bool:
-        try:
-            m = self.path.stat().st_mtime
-        except OSError:
-            return False
-        if m == self._mtime:
-            return False
-        old = copy.deepcopy(self.data)
-        if self.load():
+        """The app's 2 s timer: take over a hand edit of config.json (or a fix of one that did not parse) and retry
+        a save that failed. Returns True when new values were loaded and listeners told."""
+        with self._lock:
+            try:
+                st = self.path.stat()
+                sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                sig = None
+            unreadable = bool(self.broken and self.broken.get("unreadable"))
+            old = snap = None
+            if sig is not None and (sig != self._seen_sig or unreadable):
+                old = copy.deepcopy(self.data)
+                if self._refresh_locked() and self.data != old:
+                    snap = copy.deepcopy(self.data)
+            if self.save_error is not None and self.broken is None:
+                self._save_logged()
+        if snap is not None:
             log.info("config reloaded from disk")
-            self._notify(old)
-            return True
-        return False
+            self._notify(old, snap)
+        self._flush_status()
+        return snap is not None
+
+    def reset_to_defaults(self) -> str:
+        """Settings > "Reset to defaults": keep a copy of what config.json holds now (unless an identical one
+        exists), then write and use the defaults. Returns "saved"; "unsaved" when the defaults apply now but
+        writing failed (save_error is set and the poll retries); "no_copy" when no copy could be made or the file
+        could not be read (nothing changed)."""
+        with self._lock:
+            try:
+                raw = self.path.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            except OSError:
+                log.exception("reset to defaults: config.json could not be read; nothing changed")
+                return "no_copy"
+            if raw is not None and self._backup(raw) is None:
+                return "no_copy"
+            old = copy.deepcopy(self.data)
+            self.data = copy.deepcopy(DEFAULTS)
+            apply_migrations(self.data)
+            self.broken = None
+            self.reset_at = time.monotonic()
+            self._ever_loaded = True
+            self._user_keys, self._missing_keys = set(DEFAULTS), []
+            self._synced_hash = _sha(raw) if raw is not None else None     # the bytes just copied may be replaced
+            self._seen_hash = self._synced_hash     # and they are not a hand edit for the poll to take over
+            try:
+                st = self.path.stat()
+                self._seen_sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                self._seen_sig = None
+            ok = self._save_logged()
+            log.info("config reset to the defaults (saved: %s)", ok)
+            snap = copy.deepcopy(self.data)
+        self._notify(old, snap)
+        self._flush_status()
+        return "saved" if ok else "unsaved"
 
     # ----- change notification -----
     def on_change(self, cb: Callable[[dict, dict], None]) -> None:
-        """cb(old_data, new_data) - called on whichever thread changed the config."""
+        """cb(old_data, new_data) - called on whichever thread changed the config. Both are snapshots."""
         self._callbacks.append(cb)
 
-    def _notify(self, old: dict) -> None:
+    def _notify(self, old: dict, new: Optional[dict] = None) -> None:
+        if new is None:
+            with self._lock:
+                new = copy.deepcopy(self.data)
         for cb in list(self._callbacks):
             try:
-                cb(old, self.data)
+                cb(old, new)
             except Exception:
                 log.exception("config callback failed")
+
+    def status(self) -> dict:
+        """{"broken": None or {path, backup, reason, line, col, defaults, unreadable, hash}, "save_error": None or
+        str}. broken: config.json does not parse (or could not be read at start); "defaults" says the app runs on
+        the defaults rather than the last good values. save_error: the last save failed and is being retried."""
+        with self._lock:
+            return {"broken": copy.deepcopy(self.broken), "save_error": self.save_error}
+
+    def on_status(self, cb: Callable[[dict], None]) -> None:
+        """cb(status()) whenever it changes - on whichever thread changed it, never with the lock held."""
+        self._status_callbacks.append(cb)
+
+    def _flush_status(self) -> None:
+        with self._lock:
+            st = self.status()
+            if st == self._last_status:
+                return
+            self._last_status = st
+        for cb in list(self._status_callbacks):
+            try:
+                cb(st)
+            except Exception:
+                log.exception("config status callback failed")
