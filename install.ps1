@@ -413,6 +413,27 @@ function Install-LocalFlow {
     }
 }
 
+# Another LocalFlow copy that is running, or that the startup task starts, keeps this copy from running (only one
+# LocalFlow runs at a time): say so at the end instead of only in the task step above.
+function Write-OtherCopyNotice {
+    try {
+        $t = Get-LFTask
+        $taskExe = $null
+        if ($t.Exists -and $t.Exe -and -not (Test-LFUnderRoot $t.Exe $root)) { $taskExe = $t.Exe }
+        $others = @(Get-LFOtherRunningCopies $root)
+    } catch { return }
+    if (-not $taskExe -and $others.Count -eq 0) { return }
+    Write-Host ''
+    Write-Host 'Another copy of LocalFlow is in use, so this copy will not start until you switch:' -ForegroundColor Yellow
+    foreach ($o in $others) {
+        $v = if ($o.Version) { "version $($o.Version)" } else { 'unknown version' }
+        Write-Host "  Running now ($v): $($o.Root)"
+    }
+    if ($taskExe) { Write-Host "  Starts when you sign in: $taskExe" }
+    Write-Host 'To switch to this copy (stops the other copy and sets this one to start when you sign in), run:'
+    Write-Host "  powershell -ExecutionPolicy Bypass -File `"$(Join-Path $root 'scripts\switch-copy.ps1')`""
+}
+
 # ---------------------------------------------------------------- main
 try { Start-Transcript -Path $log -Force | Out-Null; $transcript = $true } catch { $transcript = $false }
 $exitCode = 0
@@ -421,6 +442,7 @@ try {
     Install-LocalFlow
     Write-Host "`nLocalFlow installed. Hold Ctrl+Alt to dictate. Tray icon -> Settings." -ForegroundColor Green
     Write-Host 'First ever launch on a new GPU architecture can take ~30 s while CUDA JIT-compiles kernels (cached afterwards).'
+    Write-OtherCopyNotice
 } catch {
     $exitCode = 1
     Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red

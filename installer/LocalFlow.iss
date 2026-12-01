@@ -10,6 +10,12 @@
 ;               while stopping it (setup was started by LocalFlow, so it may run inside that task), and starts
 ;               LocalFlow again after a successful install. The updater always runs the new version's setup,
 ;               so older setups never need this switch.
+; Another LocalFlow copy in use: when, after install.ps1, another copy is running or the "LocalFlow" startup task
+; starts another copy (scripts\switch-copy.ps1 -Check), the last page says which and offers "Switch to this copy"
+; (switch-copy.ps1: stops the other copy, moves the startup task here). Only one LocalFlow runs at a time, so without
+; the switch this copy would not start. Silent setups (/SILENT, /VERYSILENT, and so the in-app updater's
+; /SILENT /RELAUNCH /NOTASK) skip the check and the switch and ask nothing new: the updater is run by the copy it
+; updates, which setup stops and relaunches as before; install.ps1 still notes another copy in install.log.
 ; Setup exit code 10 = files were copied but install.ps1 failed (see install.log in the install folder).
 ; Keep this file ASCII only.
 
@@ -87,6 +93,8 @@ Name: "{group}\LocalFlow"; Filename: "{app}\.venv\Scripts\pythonw.exe"; Paramete
 Name: "{group}\Uninstall LocalFlow"; Filename: "{uninstallexe}"
 
 [Run]
+; runs before "Launch LocalFlow" (entries run in this order, each waits for the one before)
+Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\switch-copy.ps1"" -ShowErrors"; WorkingDir: "{app}"; Description: "Switch to this copy (stops the other copy and starts this one when you sign in)"; Flags: postinstall runhidden skipifsilent; Check: OtherCopyFound
 Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: """{app}\scripts\launch.pyw"""; WorkingDir: "{app}"; Description: "Launch LocalFlow"; Flags: postinstall nowait skipifsilent; Check: SetupSucceeded
 
 [UninstallDelete]
@@ -106,6 +114,7 @@ Type: dirifempty; Name: "{app}"
 var
   SetupFailed: Boolean;
   DeleteUserData: Boolean;
+  OtherCopyText: String;   { set by FindOtherCopy: what the last page says about another LocalFlow copy }
 
 function HasSwitch(const Name: String): Boolean;
 var
@@ -128,6 +137,11 @@ end;
 function SetupSucceeded: Boolean;
 begin
   Result := not SetupFailed;
+end;
+
+function OtherCopyFound: Boolean;
+begin
+  Result := (OtherCopyText <> '') and not SetupFailed;
 end;
 
 function GetCustomSetupExitCode: Integer;
@@ -201,6 +215,7 @@ begin
   ExtractTemporaryFile('stop.ps1');
   ExtractTemporaryFile('lfcommon.ps1');
   Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\stop.ps1') + '" -Root "' + Dir + '"';
+  Params := Params + ' -NoOtherCopies';
   if HasSwitch('/RELAUNCH') then
   begin
     WaitForAppToQuit(Dir);
@@ -264,21 +279,89 @@ begin
     Log('Could not start LocalFlow: ' + SysErrorMessage(RC));
 end;
 
+{ Interactive setups only: is another LocalFlow copy running, or does the startup task start another copy?
+  scripts\switch-copy.ps1 -Check writes "running=<version>|<folder>" and "task=<folder>" lines (exit code 2). }
+procedure FindOtherCopy;
+var
+  Report, Params, Line, Ver, Running, Task: String;
+  Lines: TArrayOfString;
+  RC, I, Bar: Integer;
+begin
+  OtherCopyText := '';
+  Report := ExpandConstant('{tmp}\othercopy.txt');
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\switch-copy.ps1') +
+            '" -Check -Out "' + Report + '"';
+  WizardForm.StatusLabel.Caption := 'Checking for other copies of LocalFlow...';
+  if not Exec(PowerShellExe, Params, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, RC) then
+    Exit;
+  Log('switch-copy.ps1 -Check exit code: ' + IntToStr(RC));
+  if (RC <> 2) or not LoadStringsFromFile(Report, Lines) then
+    Exit;
+  Running := '';
+  Task := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lines[I];
+    Log('Other copy: ' + Line);
+    if Pos('running=', Line) = 1 then
+    begin
+      Line := Copy(Line, 9, Length(Line));
+      Bar := Pos('|', Line);
+      Ver := Copy(Line, 1, Bar - 1);
+      if Ver = '' then
+        Ver := 'unknown version'
+      else
+        Ver := 'version ' + Ver;
+      Running := Running + 'Running now (' + Ver + '): ' + Copy(Line, Bar + 1, Length(Line)) + #13#10;
+    end
+    else if Pos('task=', Line) = 1 then
+      Task := 'Starts when you sign in: ' + Copy(Line, 6, Length(Line)) + #13#10;
+  end;
+  if Running + Task = '' then
+    Exit;
+  OtherCopyText := 'LocalFlow {#AppVersion} is installed, but another copy is already in use. Only one copy can ' +
+    'run at a time:' + #13#10 + #13#10 + Running + Task + #13#10 +
+    'Leave "Switch to this copy" checked to stop the other copy and use this one from now on (Windows may ask ' +
+    'for admin permission). Uncheck it to keep using the other copy.';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     RunInstallScript;
+    if not SetupFailed and not WizardSilent then
+      FindOtherCopy;
+  end;
   if (CurStep = ssDone) and HasSwitch('/RELAUNCH') and not SetupFailed then
     RelaunchApp;
+end;
+
+{ Sets the last page's text and moves the checkboxes below it (Inno lays them out only for its own text). }
+procedure SetFinishedText(const Text: String);
+var
+  Bottom: Integer;
+begin
+  Bottom := WizardForm.RunList.Top + WizardForm.RunList.Height;
+  WizardForm.FinishedLabel.Caption := Text + #13#10;
+  WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+  WizardForm.RunList.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height;
+  WizardForm.RunList.Height := Bottom - WizardForm.RunList.Top;
+  { a long text (long folder names) must not squeeze the checkboxes away: make the window taller instead (the
+    list is anchored to the bottom of the page, so it grows with the window) }
+  if WizardForm.RunList.Visible and (WizardForm.RunList.Height < ScaleY(56)) then
+    WizardForm.Height := WizardForm.Height + ScaleY(56) - WizardForm.RunList.Height;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and SetupFailed then
-    WizardForm.FinishedLabel.Caption :=
+    SetFinishedText(
       'LocalFlow was copied to your computer, but downloading its parts did not finish.' + #13#10 + #13#10 +
       'Run this setup again to finish (it picks up where it stopped). The log is in ' +
-      ExpandConstant('{app}\install.log') + '.';
+      ExpandConstant('{app}\install.log') + '.')
+  else if (CurPageID = wpFinished) and OtherCopyFound then
+    SetFinishedText(OtherCopyText);
 end;
 
 { Stops this copy and removes its startup task. Returns False if that did not work and the user gave up

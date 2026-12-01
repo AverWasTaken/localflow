@@ -24,7 +24,7 @@ from . import styles as _styles
 from . import config_notice, learn, logsetup, modeldl
 from .cleanup import list_model_choices, model_display_name, resolve_path, same_model
 from .config import _MAP_KEYS
-from .paths import CONFIG_PATH, LOG_PATH
+from .paths import CONFIG_PATH, LOG_PATH, PROJECT_DIR
 
 # ---------------------------------------------------------------- theme (lives in theme.py; re-exported here)
 from .theme import (ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT_TEXT, BG, BORDER, DANGER, DARK_QSS,  # noqa: F401,E402
@@ -1308,7 +1308,8 @@ class SettingsWindow(QWidget):
             ub.clicked.connect(lambda: self.app.check_for_updates())
             vl.addWidget(ub)
         c.add_row("Version", "Fully local push-to-talk dictation. Nothing leaves this PC.", v)
-        for title, path in (("Config file", CONFIG_PATH), ("Log file", LOG_PATH)):
+        # the folder this copy runs from: tells two LocalFlow copies apart (a source checkout and the installed one)
+        for title, path in (("Program folder", PROJECT_DIR), ("Config file", CONFIG_PATH), ("Log file", LOG_PATH)):
             box = QWidget()
             bl = QHBoxLayout(box)
             bl.setContentsMargins(0, 0, 0, 0)
