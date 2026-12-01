@@ -2,6 +2,20 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- `%APPDATA%\LocalFlow\localflow.log` no longer records dictated text, window titles, command instructions, answers,
+  web search queries, learned word pairs, or transcript file names by default (older versions logged text snippets and
+  window titles even with history turned off). The log now keeps only character counts, timings, the style, app
+  process names (such as `notepad.exe`), and outcomes (inserted or discarded and why). To include that text while
+  debugging a problem, turn on **Include dictated text in log** in Settings > General (`log.include_text`, off by
+  default) and turn it off afterwards.
+- Settings > General now includes a **Clear log** button in the History card that empties `localflow.log` and deletes
+  its rotated copies (`localflow.log.1` to `.3`) after confirmation. Use it to remove text logged by older versions
+  right away instead of waiting for about 4 MB of new log lines to roll over the old files.
+
 ## [1.7.9] - 2026-12-01
 
 ### Added

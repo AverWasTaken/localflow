@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-from . import recorder as rec
+from . import logsetup, recorder as rec
 from .transcripts import ACTIVE_STATUSES, TranscriptStore, fmt_ts
 
 log = logging.getLogger(__name__)
@@ -68,8 +68,9 @@ def probe_duration(path: str) -> Optional[float]:
             st = c.streams.audio[0] if c.streams.audio else None
             if st is not None and st.duration and st.time_base:
                 return float(st.duration * st.time_base)
-    except Exception:
-        log.debug("probe failed for %s", path, exc_info=True)
+    except Exception as e:      # the message names the file: type only
+        log.debug("audio duration probe failed (%s)", type(e).__name__)
+        logsetup.text("audio duration probe failed for %s", path)
     return None
 
 
@@ -501,7 +502,9 @@ class JobRunner:
             self._emit_done(job.tid, status)
         except Exception as e:
             msg = str(e) if isinstance(e, JobError) else f"{type(e).__name__}: {e}"
-            log.exception("transcript job %s failed", job.tid)
+            # no exception message at ERROR: it can name the audio file, and the file name is the transcript title
+            log.error("transcript job %s failed: %s", job.tid, logsetup.exc_brief(e))
+            logsetup.text("transcript job %s failed", job.tid, exc_info=True)
             self.store.update(job.tid, status="failed", error=msg)
             if audio_dir and row["kind"] == "meeting":
                 rec.set_state(Path(audio_dir), "failed")

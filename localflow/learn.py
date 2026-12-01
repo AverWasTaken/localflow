@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from . import keepwords
+from . import keepwords, logsetup
 
 log = logging.getLogger(__name__)
 
@@ -572,5 +572,7 @@ class EditLearner:
             log.info("learn: %s after %d read(s) (slowest %d ms) | app=%s | %d word(s) pasted | learned %d%s",
                      job.ended or "done", job.reads, job.read_ms, job.exe or "?", span, len(pairs),
                      (" | skipped " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items()))) if skipped else "")
+            if pairs:
+                logsetup.text("learn: learned %s", "; ".join(f"{a!r} -> {b!r}" for a, b in pairs))
         except Exception:
             log.exception("learn: saving corrections failed")

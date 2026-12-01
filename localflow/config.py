@@ -221,6 +221,9 @@ DEFAULTS: dict[str, Any] = {
     "snippets": {},             # {"spoken trigger": "expansion text"}
     "history": {"enabled": True, "max_entries": 5000,
                 "retention_days": 0},       # delete history older than this many days (0 = keep forever)
+    # localflow.log holds lengths, timings, style and app names, never what you said. include_text (for debugging)
+    # also writes dictated text, window titles, commands, answers and file names, as DEBUG lines from localflow.text
+    "log": {"include_text": False},
     # Free the GPU while a game runs: unload the speech + cleanup models, reload when the game has been gone a while.
     # while_active: "off" = dictation paused, "cpu" = dictation on a small CPU model with regex cleanup (no LLM)
     "game_mode": {

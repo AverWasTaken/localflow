@@ -3,6 +3,7 @@ About). The theme lives in theme.py and is re-exported here for older imports.""
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 import tempfile
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from . import __version__
 from . import styles as _styles
-from . import learn, modeldl
+from . import learn, logsetup, modeldl
 from .cleanup import list_model_choices, model_display_name, resolve_path, same_model
 from .paths import CONFIG_PATH, LOG_PATH
 
@@ -603,6 +604,15 @@ class SettingsWindow(QWidget):
             self.retention_combo.addItem(lbl, days)
         c.add_row("Keep history for", "Older entries are deleted automatically.", self.retention_combo)
         self.hist_sw.toggled.connect(self.retention_combo.setEnabled)
+        self.logtext_sw = Switch()
+        c.add_row("Include dictated text in log",
+                  "Write dictated text, window titles, and commands to localflow.log for debugging; turn this off "
+                  "afterwards.", self.logtext_sw)
+        self.log_clear = _btn("Clear log", "ghostDanger")
+        self.log_clear.clicked.connect(self._clear_log)
+        c.add_row("Log file",
+                  "Empty localflow.log and delete its rotated copies, including any text logged by older versions.",
+                  self.log_clear)
         lay.addWidget(c)
 
         # --- game mode
@@ -1260,6 +1270,19 @@ class SettingsWindow(QWidget):
             learn.remove(self.config, keys)
             self._reload_learned()
 
+    def _clear_log(self) -> None:
+        # right away, not on Save: logs from older versions still hold dictated text
+        if _theme_confirm(self, "Clear log", "Empty localflow.log and delete its rotated copies?", "Clear log",
+                          "This can't be undone.", danger=True):
+            try:
+                logsetup.clear_log()
+                done = "Log cleared"
+            except OSError as e:
+                logging.getLogger(__name__).warning("clearing the log failed (%s)", type(e).__name__)
+                done = "Couldn't clear (file in use)"
+            self.log_clear.setText(done)
+            QTimer.singleShot(3000, self.log_clear, lambda: self.log_clear.setText("Clear log"))
+
     def _clear_learned(self) -> None:
         if _theme_confirm(self, "Clear learned fixes", "Forget every fix LocalFlow learned from your edits?",
                           "Clear all", "This can't be undone.", danger=True):
@@ -1476,6 +1499,7 @@ class SettingsWindow(QWidget):
             "transcripts": {"file_style": self.file_style_combo.currentData() or "raw"},
             "history": {"enabled": self.hist_sw.isChecked(),
                         "retention_days": self.retention_combo.currentData() or 0},
+            "log": {"include_text": self.logtext_sw.isChecked()},
         }
 
     def _validate_cmd(self) -> str:
@@ -1534,6 +1558,7 @@ class SettingsWindow(QWidget):
             days = 0
         _set_combo_data(self.retention_combo, days, f"{days} days")
         self.retention_combo.setEnabled(self.hist_sw.isChecked())
+        self.logtext_sw.setChecked(bool(cfg.get("log.include_text", False)))
 
     def _fill_models(self) -> None:
         cur = self.config.get("cleanup.model_path", "")

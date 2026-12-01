@@ -34,6 +34,8 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
 
+from . import logsetup
+
 log = logging.getLogger(__name__)
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -779,7 +781,8 @@ class WebSearch:
                     except Exception as e:      # provider down / bot check: skip its other wordings too
                         # the type only: a requests error message holds the URL, and so the query
                         errors.append(f"{name}: {type(e).__name__}")
-                        log.debug("web search: %s failed: %s", name, e)
+                        log.debug("web search: %s failed: %s", name, type(e).__name__)
+                        logsetup.text("web search: %s failed: %s", name, e)
                         break
                     ms = int((time.perf_counter() - t0) * 1000)
                     direct = [r for r in res if r.direct]

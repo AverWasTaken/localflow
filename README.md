@@ -310,8 +310,8 @@ An ordered list, **first match wins**:
 - `process`: exe file names, case-insensitive (`"@browsers"` expands the `process_groups.browsers` list: chrome, msedge,
   firefox, brave, opera, vivaldi, arc, zen, ...). `title`: a regex, case-insensitive, searched anywhere in the window
   title. When both are given **both** must match; at least one is required. A bad regex is ignored (and logged).
-- **Add an app**: dictate once in it and read the log line `recording started: app=<exe> ... title='...'` (or look at
-  Task Manager > Details), then add `{"name": "My app", "process": ["myapp.exe"], "style": "casual"}` near the top of
+- **Add an app**: dictate once in it and read the log line `recording started: app=<exe> ...` (or look at
+  Task Manager > Details; the window title is logged only with **Include dictated text in log** on), then add `{"name": "My app", "process": ["myapp.exe"], "style": "casual"}` near the top of
   the list. For a website, restrict by title: `{"name": "Notion", "process": ["@browsers"], "title": "\\bNotion\\b",
   "style": "professional"}`. config.json reloads live (every 2 s). **Settings > Styles** edits the same list, has a
   live "which style would this window get?" tester, and an **Add rule for last used app** button that puts a rule for
@@ -494,7 +494,7 @@ own in `neutral`, `casual` and `code` styles), `cleanup.keep_words_sound_alike` 
 the same as what was said; set to false to put them back too), `command_mode.web_search/searxng_url` (see
 [Web search for questions](#web-search-for-questions)), `insert.mode` ("paste" or "type"), `insert.restore_clipboard`, `ui.sounds/overlay`,
 `auto_style`, `profiles`, `process_groups`, `styles`, `abbreviations`, `streaming.*`, `dictionary`, `snippets`,
-`learning.*` (see [Learn from your edits](#learn-from-your-edits)), `history.enabled`, `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
+`learning.*` (see [Learn from your edits](#learn-from-your-edits)), `history.enabled`, `log.include_text` (see [Privacy](#privacy)), `updates.check_on_launch/check_interval_hours` (see [Install](#install)). The first start after an upgrade writes new sections into your config.json so they are easy to
 edit; your own values are kept.
 
 ## How it works
@@ -548,12 +548,25 @@ the text it reads is never stored or logged. Turn it off in Settings > Dictionar
 
 Transcripts are kept in a local SQLite history (`%APPDATA%\LocalFlow\history.db`, last 5000 entries) so you can see
 and copy past dictations. Turn it off with `"history": {"enabled": false}` or clear it with **Clear all** in the Home window's history list.
+
+By default, `%APPDATA%\LocalFlow\localflow.log` records only character counts, timings, the style, app process names
+(like `notepad.exe`), and outcomes (inserted or discarded and why); it does not record dictated text, window titles,
+command instructions, answers, web search queries, learned word pairs, or transcript file names. Other log files
+(`crash.log`, `llama-server.log`, `tts-server.log` in the same folder, and `install.log` in the install folder) carry
+no dictated text at default settings (adding `--verbose` to `cleanup.model_args` makes llama-server log its requests,
+dictated text included). Turn on **Include dictated text in log** in Settings > General (`log.include_text`, off by default)
+only when debugging a problem, and turn it off afterwards. Use **Clear log** in the same section to empty
+`localflow.log` and delete its rotated copies (`localflow.log.1` to `.3`) if an older version wrote text to the log
+(old lines also roll over after about 4 MB of new log output).
+
 Pasting goes through the clipboard; the previous clipboard contents are restored afterwards
 (`insert.restore_clipboard`).
 
 ## Troubleshooting
 
-The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log).
+The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log). By default it omits dictated text, window
+titles, and commands; if a bug needs them, turn on **Include dictated text in log** in Settings > General, reproduce
+the problem, and turn it off afterwards.
 
 - **Nothing happens on Ctrl+Alt**: check the tray icon is present and not paused, then open the log:
   "keyboard hook installed=True" must appear. Some anti-cheat games block low-level hooks.
@@ -576,7 +589,7 @@ The log is at `%APPDATA%\LocalFlow\localflow.log` (tray > Open log).
   a bug report.
 - **Alt menu pops up after dictating** (Alt-only hotkeys): LocalFlow injects VK 0xE8 before the Alt key-up to prevent
   it.
-- **Wrong style in an app**: dictate once and read `recording started: app=... title=...` in the log, then fix or add a
+- **Wrong style in an app**: dictate once and read `recording started: app=... style=...` in the log, then fix or add a
   rule (Settings > Styles). Tray > Auto style by app turns styles off.
 - **Streaming misbehaves**: set `"streaming": {"enabled": false}` to go back to the single pass; the log has `stream:`
   lines for every cut.
