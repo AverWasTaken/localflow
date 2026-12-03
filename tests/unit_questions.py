@@ -1,0 +1,70 @@
+"""Spoken unit questions the way Whisper writes them: clear, fast, slurred, with feet and inch marks, with the "what
+is" lost. Used offline by tests/test_unit_units.py and through the real model by scripts/calc_eval.py (--only units).
+
+(text, expected) as in tests/calc_questions.py. The first two are the owner's reports (9'3' came back as "0.75 feet").
+"""
+UNITS = [
+    ("9'3' in inches in inches.", [111]),
+    ("What is 10 foot 3 inches in inches?", [123]),
+    ("What is 9'3\" in inches in inches?", [111]),
+    ("What is 9 foot 3 inches in inches?", [111]),
+    ("9 foot 3 inches in inches", [111]),
+    ("9 foot 3 in inches.", [111]),
+    ("9 ft 3 in in inches", [111]),
+    ("9'3\" in inches", [111]),
+    ("9'3 in inches?", [111]),
+    ("9’3” to inches", [111]),
+    ("Nine foot three in inches.", [111]),
+    ("nine feet three inches in inches", [111]),
+    ("nine three in inches", [111]),
+    ("How many inches is 9'3\"?", [111]),
+    ("how many inches are in 9 feet 3 inches", [111]),
+    ("Convert 9'3\" to inches.", [111]),
+    ("What's 5'11\" in centimeters?", [180.34]),
+    ("5'11 in centimeters", [180.34]),
+    ("6-foot-2 in cm", [187.96]),
+    ("how tall is 6'2\" in meters", [1.88]),
+    ("what's 111 inches in feet and inches", ["9 ft 3 in", "9 feet 3 inches"]),
+    ("111 inches in feet", [9.25]),
+    ("5 miles in kilometers", [8.05]),
+    ("What is 5 miles in km?", [8.05]),
+    ("how many feet is half a mile", [2640]),
+    ("10 kilometers to miles", [6.21]),
+    ("one hundred fifty pounds in kilograms", [68.04]),
+    ("what is 72 kg in pounds", [158.73]),
+    ("5 pounds 3 ounces in grams", [2353.01]),
+    ("350 Fahrenheit in Celsius", [176.67]),
+    ("what's 20 degrees Celsius in Fahrenheit", [68]),
+    ("minus 40 celsius in fahrenheit", [-40]),
+    ("how many cups are in a gallon", [16]),
+    ("2 gallons in liters", [7.57]),
+    ("60 miles per hour in kilometers per hour", [96.56]),
+    ("3 and a half hours in minutes", [210]),
+    # slips the speech model really made on fast speech (Windows voices at rate 4 and 7)
+    ("9 for 3 inches in inches", [111]),
+    ("What is 10 for 3 inches in inches?", [123]),
+    ("9 for 3 in inches", [111]),
+    ("9 foot 3 and inches", [111]),
+    ("7.5 feet and inches", [90]),
+    ("7 1⁄2 feet and inches", [90]),
+    ("7 1⁄2 feet in inches", [90]),
+    ("is 9 foot 3 inches in inches.", [111]),
+    ("What 6 foot 2 in centimeters.", [187.96]),
+    # not only a conversion: these go through the model on purpose
+    ("what is 9'3\" plus 2'6\" in inches", [141]),
+    ("If a board is 9'3\" and I cut off 2 feet how many inches are left", [87]),
+    ("how many 6 inch tiles fit in 9'3\"", [18, 18.5]),
+    ("half of 9'3\" in inches", [55.5]),
+]
+
+# looks like a conversion but is in doubt, has words left over, or asks for writing: units.convert gives None
+NOT_EXACT = [
+    "9-3 in inches", "93 in inches", "twenty three in inches", "9'30\" in inches", "5 m in feet", "6 0 in inches",
+    "20 degrees in fahrenheit", "3 tons in pounds", "9 inches in inches", "how many ounces in a cup",
+    "5 miles in kilograms", "what's 5 feet", "9 foot 3", "9 foot 13 in inches", "one two three in inches",
+    "make this 9 foot 3 in inches bigger", "write 9 foot 3 in inches", "150 pounds in euros",
+    "remind me in 5 minutes", "5 feet in 3 inches", "how tall is the eiffel tower in feet", "1,5 miles in km",
+    "2.5.3 miles in km", "-5 feet in inches", "3 foot 5 foot in inches", "9 foot 3 in inches and feet",
+    "a 5 mile run in kilometers", "", "in inches", "minus 500 celsius in fahrenheit", "9'3' in inches in feet", "9 for 3", "9 for 30 inches", "Put 3 inches in inches", "9 for 13 in inches",
+    "convert 9 foot 3 2 inches", "wait 5 for 3 minutes in inches", "5 miles and 3 feet", "10 pounds and ounces",
+]

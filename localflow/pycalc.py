@@ -27,6 +27,8 @@ import types
 from pathlib import Path
 from typing import Optional
 
+from . import units
+
 log = logging.getLogger(__name__)
 
 ALLOWED_MODULES = ("math", "cmath", "fractions", "decimal", "datetime", "calendar", "statistics")
@@ -962,7 +964,7 @@ def looks_like_calc(text: str, insert: bool = False) -> bool:
     date maths) whose answer a short script can compute? False for writing / code / selection requests. With
     ``insert`` (the result is typed at the cursor) it must also be shaped like a calculation. Only a gate: the
     calc prompt itself can still answer NO_CALC."""
-    s = " ".join((text or "").replace("’", "'").split())
+    s = " ".join(units.spell_lengths(text or "").replace("’", "'").split())
     if not s or len(s) > 300:
         return False
     if insert and not _INSERT_SHAPE_RE.search(s):
@@ -987,6 +989,18 @@ def calc_question(text: str) -> bool:
     number the model worked out in its head."""
     s = " ".join((text or "").replace("’", "'").split())
     return bool(_ASKS_RE.search(s)) and looks_like_calc(s) and not looks_like_calc(s, insert=True)
+
+
+_BARE_CONV_RE = re.compile(
+    r"^\W*(?:(?:hey|ok|okay|so|um|uh|please|just|and)\W+)*" + _NUM + r"\s*(?:" + _UNITS + r")\b[^,;?!]{0,40}?"
+    r"\b(?:to|in|into|as)\s+(?:" + _UNITS + r")(?:\s+(?:in|to)\s+(?:" + _UNITS + r"))*(?:\s+please)?\W*$", re.I)
+
+
+def bare_conversion(text: str) -> bool:
+    """A conversion said with no verb and no question word ("5 miles in kilometers"), often a question whose "what is"
+    the speech model dropped. Goes to the answer card; "convert 5 miles to kilometers" is still typed."""
+    s = " ".join(units.spell_lengths(text or "").replace("’", "'").split())
+    return bool(_BARE_CONV_RE.match(s)) and looks_like_calc(s)
 
 
 # ----------------------------------------------------------------------------- currency conversions

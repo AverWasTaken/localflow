@@ -2,6 +2,27 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.11] - 2026-12-03
+
+### Fixed
+
+- Command mode answers no longer disappear. When the speech model lost the "what is" of a question said fast ("9'3' in
+  inches"), LocalFlow took it for a command, typed the AI's guess into the focused window and hid the pill. With no text
+  box there, nothing was left on screen. A unit conversion without a question word now gets the answer card.
+- Feet and inches are read correctly: 9'3", 9'3' (the mark the speech model often gets wrong), 9'3, 9 foot 3, 9 ft 3 in,
+  "nine three in inches" and slips like "9 for 3 inches in inches" are all 111 inches. The AI used to answer from memory,
+  which is how 9'3' became "0.75 feet".
+- Unit conversions that are nothing else are now worked out exactly, without the AI (length, weight, volume, temperature,
+  speed, area, time). On 49 spoken unit questions with the real model, 18 were right before and 47 now. Anything that
+  could be read two ways still goes to the AI.
+- A command's result is checked for a focused text box like a dictation. Without one it is shown in the answer card and
+  copied to the clipboard. With one, the pill says "Typed".
+- An answer that finishes while a newer recording is on is shown after that recording instead of being dropped.
+- If only half of a conversion was heard ("9 foot 3 inches"), nothing is typed: the pill shows what was heard and asks
+  you to say it again.
+- A model loading pill no longer replaces an answer card, and an error while ending a recording now shows an error
+  instead of hiding the pill.
+
 ## [1.7.10] - 2026-12-01
 
 ### Fixed

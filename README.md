@@ -406,7 +406,8 @@ In command mode, a question about numbers, units, dates or statistics ("what's a
 minutes is 3.5 hours?", "what's the average of 12, 15, 19 and 22?") is worked out by a short Python script that the
 local AI writes. LocalFlow runs the script in a locked-down Python (math, date and statistics modules only, no file
 or network access, 5 s limit, 256 MB memory) and shows the printed result. Plain arithmetic and time spans ("how many
-hours is it from 7:30am to 5pm?") are computed exactly without the AI.
+hours is it from 7:30am to 5pm?") are computed exactly without the AI, and so are unit conversions: length, weight,
+volume, temperature, speed, area and time.
 
 While it works, the pill shows "Writing code…", then "Running code…" if the script takes more than 0.3 s, and
 "Fixing code…" if the first script failed and the AI writes a fixed one. The pill above the card says
@@ -421,10 +422,18 @@ guessed: you get "Couldn't answer: calculation failed".
   finds nothing you get "Couldn't answer: web search found no exchange rate". With web search off you get
   "Couldn't answer: currency conversion needs web search".
 - A question asked with text selected never runs code.
-- A command that is not a question ("convert 10 km to miles") types the computed result at the cursor instead of
-  showing a card. If the AI decided it was not a calculation and typed an answer from its own knowledge, the pill
+- Feet and inches work in every form the speech model writes them: 9'3", 9'3', 9 foot 3, 9 ft 3 in, "nine three in
+  inches". A conversion needs no "what is": "9 foot 3 in inches" gets the card too. When the words left room for doubt,
+  the card says how they were read: "111 inches (9 ft 3 in)". If only half of a conversion came through ("9 foot 3
+  inches"), the pill shows what was heard and asks you to say it again.
+- A command that says "convert" ("convert 10 km to miles") types the computed result at the cursor and also shows it
+  in the card ("Typed · Calculated"). If the AI decided it was not a calculation and typed an answer from its own knowledge, the pill
   says "Typed · Not calculated". A calculation asked without a question word ("if I split 147 dollars four ways,
   how much does each person pay") still gets the card.
+- A command ends with something on screen (the pill, unless you turned it off). If no text box is focused, its result is
+  shown in the card and copied to the clipboard. An answer that finishes while you are already recording again is shown
+  after that recording; if that takes over 5 minutes the pill says "Answer saved to history". Game mode shows nothing
+  over the game.
 - History entries are marked `[python]` for a script result, `[local calc]` for an exact local answer and
   `[no calc]` when the calculator was tried but the AI answered from memory.
 - Config keys in `command_mode`: `run_python` (true), `python_timeout_s` (5.0), `calc_max_tokens` (400).

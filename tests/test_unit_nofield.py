@@ -465,19 +465,20 @@ class AppFlow(ta.AppWiring):
         a._flush_toasts()
         self.assertEqual(len(a.overlay.calls), n)
 
-    def test_warm_up_only_for_dictation(self):
+    def test_warm_up_for_dictation_and_commands(self):
         a = self.app
         with mock.patch.object(app_mod.winutil, "window_info", return_value=("x.exe", "t")):
             a._do_start("command")
             a._do_cancel("test")
-            self.assertEqual(self.warm_calls, [])
+            self.assertEqual(self.warm_calls, [1])
             a._do_start("dictate")
             a._do_cancel("test")
-        self.assertEqual(self.warm_calls, [1])
+        self.assertEqual(self.warm_calls, [1, 1])
         a.cfg.set("insert.copy_when_no_field", False)
-        a._do_start("dictate")
-        a._do_cancel("test")
-        self.assertEqual(self.warm_calls, [1])
+        for mode in ("dictate", "command"):
+            a._do_start(mode)
+            a._do_cancel("test")
+        self.assertEqual(self.warm_calls, [1, 1])
 
     def test_inserter_goes_through_deliver(self):
         calls = []
