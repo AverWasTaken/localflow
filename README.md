@@ -430,6 +430,7 @@ guessed: you get "Couldn't answer: calculation failed".
   in the card ("Typed · Calculated"). If the AI decided it was not a calculation and typed an answer from its own knowledge, the pill
   says "Typed · Not calculated". A calculation asked without a question word ("if I split 147 dollars four ways,
   how much does each person pay") still gets the card.
+- An answer or error stays on the pill while the mouse is over it, and for 3 seconds after the mouse leaves.
 - A command ends with something on screen (the pill, unless you turned it off). If no text box is focused, its result is
   shown in the card and copied to the clipboard. An answer that finishes while you are already recording again is shown
   after that recording; if that takes over 5 minutes the pill says "Answer saved to history". Game mode shows nothing

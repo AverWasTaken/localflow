@@ -1295,6 +1295,11 @@ class LocalFlowApp:
         upd.notice_shown()
         self.overlay.set_state("update", text)
 
+    def _hovered(self) -> bool:
+        """The mouse keeps an answer / error on screen (or just left it)."""
+        f = getattr(self.overlay, "hover_held", None)
+        return bool(f is not None and f() is True)
+
     def _flush_later(self, ms: int) -> None:
         if not self._toast_timer:
             self._toast_timer = True
@@ -1315,10 +1320,13 @@ class LocalFlowApp:
         if self._recording or self.gate.busy() or left > 0:
             busy = self._recording or self.gate.busy()
             return self._flush_later(1000 if busy else int(left * 1000) + 250)
+        cur = getattr(self.overlay, "current_state", None)
+        shown = cur() if cur is not None else "hidden"
+        if shown == "answer" or (shown == "error" and self._hovered()):
+            return self._flush_later(300)       # its time is up but the mouse is over it: it stays until that leaves
         if self._late:
             # the newer job's own result ("Couldn't answer: ...", "Typed") is still up: it goes away by itself
-            cur = getattr(self.overlay, "current_state", None)
-            if cur is not None and cur() in ("error", "info"):
+            if shown in ("error", "info"):
                 return self._flush_later(300)
             with self._rec_lock:        # re-checked: a recording may have started since (its pill comes after this card)
                 while self._late and not (self._recording or self.gate.busy()):
@@ -1526,7 +1534,7 @@ class LocalFlowApp:
 
     def _overlay_free(self) -> bool:
         return not (self._recording or self.gate.busy() or self._game_ui or self._late or
-                    self._answer_until > time.monotonic())      # a loading pill must not wipe an answer card
+                    self._answer_until > time.monotonic() or self._hovered())   # a loading pill must not wipe an answer
 
     def _show_loading(self, text: str) -> None:
         """Model (re)load starts: tray status + a "loading" pill that stays until _end_loading. A running dictation

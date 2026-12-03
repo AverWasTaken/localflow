@@ -2,6 +2,14 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7.12] - 2026-12-03
+
+### Added
+
+- An answer, an error or a "no answer" message on the pill stays while the mouse is over it, and for 3 seconds after the
+  mouse leaves. The pill still never takes focus or clicks. A mouse cursor that is hidden (typing, full screen video) and
+  does not move counts as over it for at most 30 seconds.
+
 ## [1.7.11] - 2026-12-03
 
 ### Fixed
