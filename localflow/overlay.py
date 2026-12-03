@@ -15,7 +15,7 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath,
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPolygonF, QTextLayout, QTextOption)
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -66,6 +66,14 @@ ERROR_SECS = 2.5
 INFO_SECS = 1.8
 UPDATE_SECS = 5.0        # "update" pill (clickable) hides after this...
 UPDATE_LEAVE_SECS = 1.5  # ...but never under the cursor: it waits, then hides this long after the cursor left
+HOVER_STATES = ("answer", "error")     # these don't hide while the mouse is over the pill or the card...
+HOVER_LEAVE_SECS = 3.0   # ...and stay this long after it left (never shorter than their normal time)
+HOVER_SLACK = 6.0        # px around the visible shape that still count
+HOVER_POLL_MS = 100      # the window is click-through, so the cursor position is read (only in those states)
+HOVER_HIDDEN_SECS = 30.0 # a hidden cursor (typing, full screen video) that hasn't moved counts as over this long
+# info pills that say there is no answer; "Copied to clipboard" and "Typed" keep their normal time
+HOVER_INFO = frozenset(("No command heard", "Answer saved to history", "An answer came too late to show"))
+HOVER_GAP_SECS = 5.0     # no poll for this long: the PC slept
 LOADING_MAX_SECS = 300   # "loading" stays until replaced; this only stops a pill that was never replaced
 
 # win32 extended styles
@@ -211,7 +219,18 @@ class Overlay(QWidget):
 
         self._auto = QTimer(self)
         self._auto.setSingleShot(True)
-        self._auto.timeout.connect(self._begin_hide)
+        self._auto.timeout.connect(self._auto_due)
+
+        self._poll = QTimer(self)               # hover check, see _hover_poll
+        self._poll.setInterval(HOVER_POLL_MS)
+        self._poll.timeout.connect(self._hover_poll)
+        self._hold = False             # this state stays under the mouse
+        self._over = False             # the mouse is over the pill / card
+        self._over_at = -1e9           # when it last was
+        self._poll_at = 0.0
+        self._hidden_since = 0.0
+        self._cursor_pos = None        # last position read
+        self._rest_pos = None          # after a sleep / lock: not "over" until the mouse moves away from here
 
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.finished.connect(self._fade_finished)
@@ -269,6 +288,11 @@ class Overlay(QWidget):
     def reposition(self) -> None:
         """Thread-safe. Move to the bottom-center of the foreground window's monitor."""
         self._sig_reposition.emit()
+
+    def hover_held(self) -> bool:
+        """An answer / error is up and the mouse is over it (or left less than HOVER_LEAVE_SECS ago)."""
+        return self._hold and self._state != "hidden" and (self._over or
+                                                time.monotonic() - self._over_at < HOVER_LEAVE_SECS)
 
     def current_state(self) -> str:
         """GUI thread. The state on screen ("hidden" as soon as a hide starts)."""
@@ -362,6 +386,75 @@ class Overlay(QWidget):
                           _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE)
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ hover (answers and errors)
+    def _read_cursor(self):
+        """((x, y) in canvas coordinates, visible, (x, y) on the screen) or None when it can't be read (lock screen, another desktop)."""
+        if sys.platform == "win32" and win32gui is not None:
+            try:
+                flags, _h, (cx, cy) = win32gui.GetCursorInfo()
+                left, top, right, _b = win32gui.GetWindowRect(self._hwnd())
+                k = (right - left) / CANVAS_W           # physical pixels on this monitor: 1.0 to 2.0
+                return ((cx - left) / k, (cy - top) / k), flags == 1, (cx, cy)
+            except Exception:
+                return None
+        g = QCursor.pos()
+        q = self.mapFromGlobal(g)
+        return (float(q.x()), float(q.y())), True, (g.x(), g.y())
+
+    def _shape_at(self, pos) -> bool:
+        pt, s = QPointF(*pos), HOVER_SLACK
+        if self._pill_rect().adjusted(-s, -s, s, s).contains(pt):
+            return True
+        card, _a = self._card_geometry()
+        return card is not None and card.adjusted(-s, -s, s, s).contains(pt)
+
+    def _hover_start(self) -> None:
+        """A new answer / error: forget the old one's hover. The mouse may already be here."""
+        self._over, self._over_at, self._poll_at = False, -1e9, 0.0
+        self._cursor_pos = self._rest_pos = None
+        self._hidden_since = 0.0
+        self._poll.start()
+        self._hover_poll()
+
+    def _hover_poll(self) -> None:
+        now = time.monotonic()
+        slept = self._poll_at > 0 and now - self._poll_at > HOVER_GAP_SECS
+        self._poll_at = now
+        cur = self._read_cursor()
+        if cur is None:                 # locked: gone, and a mouse still lying there later proves nothing
+            self._over, self._rest_pos = False, "next"
+            return
+        pos, visible, screen = cur      # moved or not is told by the screen position: the pill may move under the mouse
+        if slept or self._rest_pos == "next":
+            self._rest_pos = screen
+        elif self._rest_pos is not None and screen != self._rest_pos:
+            self._rest_pos = None
+        if visible:
+            self._hidden_since = 0.0
+        elif not self._hidden_since:
+            self._hidden_since = now
+        if self._rest_pos is not None:
+            over = False
+        elif visible:
+            over = self._shape_at(pos)
+        else:                           # hidden (typing, a game): what it was, as long as it hasn't moved
+            over = (self._over and screen == self._cursor_pos and self._shape_at(pos)
+                    and now - self._hidden_since < HOVER_HIDDEN_SECS)
+        self._cursor_pos = screen
+        self._over = over
+        if over:
+            self._over_at = now
+
+    def _auto_due(self) -> None:
+        """The state's time is up: hide, unless the mouse is over an answer / error or left it a moment ago."""
+        if self._hold:
+            self._hover_poll()
+            left = HOVER_LEAVE_SECS if self._over else self._over_at + HOVER_LEAVE_SECS - time.monotonic()
+            if left > 0:
+                self._auto.start(HOVER_POLL_MS if self._over else max(1, int(left * 1000)))
+                return
+        self._begin_hide()
 
     # ------------------------------------------------------------------ positioning
     def _target_screen(self):
@@ -508,6 +601,9 @@ class Overlay(QWidget):
         self._set_click_through(state != "update")
         tw = self._target_width(state, text)
         self._do_reposition()
+        self._hold = state in HOVER_STATES or (state == "info" and text in HOVER_INFO)
+        if not self._hold:
+            self._poll.stop()
 
         if state in ("recording", "handsfree") and prev not in ("recording", "handsfree"):
             self._reset_wave()
@@ -543,10 +639,13 @@ class Overlay(QWidget):
                 self._frame.start()
         else:
             self._frame.stop()
+        if self._hold:
+            self._hover_start()
         self.update()
 
     def _begin_hide(self) -> None:
         self._auto.stop()
+        self._poll.stop()
         self._state = "hidden"
         self._set_click_through(True)          # click-through again for the whole fade-out
         if not self.isVisible():

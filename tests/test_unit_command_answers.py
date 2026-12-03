@@ -290,6 +290,19 @@ class NewerRecording(_Base):
         self.flush()
         self.assertEqual(self.shown(), ["Jane Austen"])
 
+    def test_nothing_replaces_a_card_held_by_the_mouse(self):
+        a = self.app
+        a.overlay.current_state = lambda: "answer"
+        a.overlay.hover_held = lambda: True
+        a._answer_until = 0.0
+        a._toasts.append(("info", "Transcript ready"))
+        self.flush()
+        self.assertNotIn(("info", "Transcript ready"), a.overlay.calls)
+        self.assertFalse(a._overlay_free())
+        a.overlay.current_state, a.overlay.hover_held = (lambda: "hidden"), (lambda: False)
+        self.flush()
+        self.assertEqual(a.overlay.calls[-1], ("info", "Transcript ready"))
+
     def test_late_card_is_never_stranded(self):
         a = self.app
         self.late()

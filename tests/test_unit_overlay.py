@@ -2,6 +2,7 @@
 import os
 import threading
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -22,7 +23,7 @@ class _Screen:
         return self._rect
 
 
-class OverlayAnswerCard(unittest.TestCase):
+class _OverlayBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
@@ -57,7 +58,8 @@ class OverlayAnswerCard(unittest.TestCase):
         rect, _alpha = self.ov._card_geometry()
         return rect.bottom()
 
-    # ------------------------------------------------------------- tests
+
+class OverlayAnswerCard(_OverlayBase):
     def test_loading_pill_stays_until_replaced(self):
         self.assertIn("loading", self.O.VALID_STATES)
         self.ov._apply_state("loading", "Loading speech model…")
@@ -650,6 +652,202 @@ class OverlayUpdateState(unittest.TestCase):
         self._mouse("move", x, y)
         self.assertFalse(ov.grab().toImage().isNull())
 
+
+
+class HoverHold(_OverlayBase):
+    """Answers and errors stay while the mouse is over the pill or the card, and 3 s after it left."""
+
+    def setUp(self):
+        super().setUp()
+        ov, O = self.ov, self.O
+        self.now = 1000.0
+        self.pos, self.visible, self.readable = (2.0, 2.0), True, True
+        self.shift = 0.0        # the window moved under the mouse
+        ov._read_cursor = lambda: (((self.pos[0] + self.shift, self.pos[1]), self.visible, self.pos)
+                                   if self.readable else None)
+        p = mock.patch.object(O.time, "monotonic", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def on_pill(self):
+        return (self.O.CANVAS_W / 2, self.ov._pill_y() + 10)
+
+    def go(self, secs, step=0.1):
+        """Run the clock: polls every 0.1 s and the auto-hide timer, like the Qt event loop would."""
+        ov, left = self.ov, secs
+        while left > 1e-9:
+            self.now += step
+            left -= step
+            if ov._poll.isActive():
+                ov._hover_poll()
+            if ov._auto.isActive():
+                self.due = getattr(self, "due", None)
+                if self.due is None:
+                    self.due = (ov._auto.interval() / 1000.0) + self.now - step
+                if self.now >= self.due:
+                    self.due = None
+                    ov._auto.stop()
+                    ov._auto_due()
+            else:
+                self.due = None
+
+    def ask(self, ms=2000):
+        self.due = None
+        self.show_answer(ms=ms)
+
+    def test_no_mouse_is_the_normal_time(self):
+        self.ask()
+        self.go(1.8)
+        self.assertEqual(self.ov._state, "answer")
+        self.go(0.4)
+        self.assertEqual(self.ov._state, "hidden")
+        self.assertFalse(self.ov._poll.isActive())       # no polling once nothing is held
+
+    def test_arrives_under_the_mouse_and_stays(self):
+        self.pos = self.on_pill()
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(30)
+        self.assertEqual(self.ov._state, "answer")
+        self.assertTrue(self.ov.hover_held())
+        self.pos = (2.0, 2.0)
+        self.go(2.5)
+        self.assertEqual(self.ov._state, "answer")       # 3 more seconds
+        self.go(1.0)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_leaving_and_coming_back(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(4)
+        self.pos = (2.0, 2.0)
+        self.go(2)
+        self.pos = self.on_pill()
+        self.go(10)
+        self.assertEqual(self.ov._state, "answer")
+        self.pos = (2.0, 2.0)
+        self.go(3.5)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_never_shorter_than_the_normal_time(self):
+        self.ask(8000)
+        self.pos = self.on_pill()
+        self.go(1)
+        self.pos = (2.0, 2.0)
+        self.go(6.5)
+        self.assertEqual(self.ov._state, "answer")
+        self.go(1)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_card_counts_and_nothing_around_it_does(self):
+        self.ask()
+        card, _a = self.ov._card_geometry()
+        for pos, want in (((card.center().x(), card.center().y()), True), ((card.right() + 5, card.center().y()), True),
+                          ((card.right() + 12, card.center().y()), False), ((2.0, 2.0), False)):
+            self.assertEqual(self.ov._shape_at(pos), want, pos)
+
+    def test_new_answer_while_hovering_starts_again(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(5)
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(5)
+        self.assertEqual(self.ov._state, "answer")
+        self.ov._apply_state("recording", "")            # a new job replaces it even under the mouse
+        self.assertEqual(self.ov._state, "recording")
+        self.assertFalse(self.ov._poll.isActive())
+        self.assertFalse(self.ov.hover_held())
+
+    def test_error_is_held_info_and_processing_are_not(self):
+        self.due = None
+        self.pos = self.on_pill()
+        self.ov._apply_state("error", "Couldn't answer: AI request timed out")
+        self.go(9)
+        self.assertEqual(self.ov._state, "error")
+        self.due = None
+        self.ov._apply_state("info", "Copied to clipboard")
+        self.assertFalse(self.ov._poll.isActive())
+        self.go(2.5)
+        self.assertEqual(self.ov._state, "hidden")
+        self.ov._apply_state("processing", "Working…")
+        self.assertFalse(self.ov._poll.isActive())
+
+    def test_lock_screen_and_sleep(self):
+        for how in ("lock", "sleep"):
+            with self.subTest(how):
+                self.pos = self.on_pill()
+                self.ask()
+                self.pos = self.on_pill()
+                self.go(5)
+                if how == "lock":
+                    self.readable = False
+                    self.go(1)
+                    self.readable = True
+                else:
+                    self.now += 3600
+                self.go(4)          # the mouse lies where it was: that is not hovering
+                self.assertEqual(self.ov._state, "hidden")
+
+    def test_pill_moves_away_from_a_resting_mouse(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(5)
+        self.assertEqual(self.ov._state, "answer")
+        self.ov._pill_rect = lambda: __import__("PySide6.QtCore", fromlist=["QRectF"]).QRectF(0, -500, 10, 10)
+        self.ov._card_geometry = lambda: (None, 0.0)
+        self.go(3.5)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_mouse_hidden_while_typing(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(1)
+        self.visible = False        # over, then hidden without moving: still over
+        self.go(6)
+        self.assertEqual(self.ov._state, "answer")
+        self.pos = (self.pos[0] + 1, self.pos[1])       # a game moves the hidden cursor: not over
+        self.go(3.5)
+        self.assertEqual(self.ov._state, "hidden")
+        self.pos = self.on_pill()                       # hidden from the start: not over
+        self.ask()
+        self.go(2.5)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_no_answer_messages_are_held_too(self):
+        for text in self.O.HOVER_INFO:
+            self.due = None
+            self.pos = self.on_pill()
+            self.ov._apply_state("info", text)
+            self.go(9)
+            self.assertEqual(self.ov._state, "info", text)
+            self.pos = (2.0, 2.0)
+            self.go(4)
+            self.assertEqual(self.ov._state, "hidden", text)
+
+    def test_window_moved_after_unlock_is_not_the_mouse_moving(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(5)
+        self.readable = False
+        self.go(0.5)
+        self.readable, self.shift = True, 4.0
+        self.go(4)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_cursor_hidden_for_long_lets_go(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(1)
+        self.visible = False
+        self.go(self.O.HOVER_HIDDEN_SECS + 4)
+        self.assertEqual(self.ov._state, "hidden")
+
+    def test_stays_click_through(self):
+        self.ask()
+        self.pos = self.on_pill()
+        self.go(5)
+        self.assertTrue(self.ov._click_through)
 
 if __name__ == "__main__":
     unittest.main()
