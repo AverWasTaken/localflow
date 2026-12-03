@@ -8,6 +8,8 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from fractions import Fraction
 from typing import Optional
 
+from . import units
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
 
 _FILLERS = frozenset({"hey", "ok", "okay", "so", "um", "umm", "uh", "uhh", "please", "just"})
@@ -377,12 +379,14 @@ def _arithmetic(s: str) -> Optional[str]:
 
 
 def quick_answer(question: str, now: Optional[datetime] = None) -> Optional[str]:
-    """Exact local answer for a time span ("how many hours is it from 7:30am to 5pm") or plain arithmetic ("what's
-    15% of 240"); None when the whole question isn't one of those (the LLM answers it)."""
+    """Exact local answer for a time span ("how many hours is it from 7:30am to 5pm"), plain arithmetic ("what's 15%
+    of 240") or a unit conversion ("9 foot 3 in inches"); None when the whole question isn't one of those (the LLM
+    answers it)."""
     s = _norm(question)
     if not s:
         return None
-    return _time_span(s) or _arithmetic(s)
+    conv = units.convert(question)
+    return _time_span(s) or _arithmetic(s) or (conv.shown if conv else None)
 
 
 # ----------------------------------------------------------------------------- LLM answer clean-up

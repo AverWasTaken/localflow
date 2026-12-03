@@ -37,7 +37,7 @@ from .stt import ModelUnloaded, Transcriber
 from .tts import TtsManager
 from .uifmt import fmt_chord
 from .websearch import WebSearch
-from . import tailnet
+from . import tailnet, units
 
 try:    # transcripts / meeting recorder: optional, dictation keeps working if their deps are missing
     from .jobs import JobError, TranscriptService
@@ -105,6 +105,16 @@ def make_icon(state: str = "ready") -> QIcon:
             p.drawRoundedRect(int(x), int(32 - h / 2), 4, h, 2, 2)
     p.end()
     return QIcon(pm)
+
+
+# labels above the card of a typed command, and how long an answer waits for a newer recording to end
+CARD_TYPED = "Typed"
+CARD_TYPED_CALC = "Typed · Calculated"
+CARD_COPIED = "Copied to clipboard"
+LATE_CARD_S = 300.0
+LATE_TOAST = "Answer saved to history"
+LATE_TOAST_OFF = "An answer came too late to show"
+CARD_TYPED_MAX = 200         # a longer typed text is not repeated in the card
 
 
 def _calc_note(info: dict, exact: bool = False) -> str:
@@ -218,6 +228,8 @@ class LocalFlowApp:
         self._loading_msg = ""          # set while a model (re)load shows the "loading" pill; "" = none showing
         self.last_result: dict = {}
         self.last_text = ""            # last successfully inserted non-empty text (dictation or command) or answer
+        self._late: list[tuple] = []   # answers that finished during a newer recording: (when, question, answer, ms, label)
+        self._last_card = (0.0, "", "")  # when the last answer card was shown, its question and text
         self._answer_until = 0.0       # monotonic time the overlay answer card hides; toasts wait until then
         self._websearch: Optional[WebSearch] = None     # command_mode.web_search: kept (DuckDuckGo cooldown)
         self._websearch_sig: Optional[tuple] = None
@@ -401,7 +413,9 @@ class LocalFlowApp:
                     log.debug("cleanup after controller error failed", exc_info=True)
                 if was_rec or self._rec_id != rid_before:
                     self._fg_end(self._rec_id)
-                self._ov("hidden")
+                    self._ov("error", "Something went wrong, try again")    # the recording is lost: say so
+                else:
+                    self._ov("hidden")
 
     def _game_blocks(self) -> bool:
         """True while game mode keeps dictation off (no speech model on purpose)."""
@@ -414,8 +428,9 @@ class LocalFlowApp:
     def _do_start(self, mode: str = "dictate") -> None:
         if self._recording:
             return
-        self._rec_id += 1
-        rid = self._rec_id
+        with self._rec_lock:            # a card can't be decided on (_show_card) while the id changes
+            self._rec_id += 1
+            rid = self._rec_id
         # silence a spoken answer first (and drop answers of older recordings still on their way); the mic
         # pre-roll would hold the voice if it was audible just now
         skip_preroll = self.tts.recording_started(rid)
@@ -449,6 +464,8 @@ class LocalFlowApp:
             self._cmd_stop_sent = False
             self._begin_audio(skip_preroll)
             self._recording = True
+            if self.cfg.get("insert.copy_when_no_field", True):
+                fieldprobe.warm()       # a typed result checks for a text box first (_insert_command)
             self._session = None        # commands are short: single pass, no streaming
             log.info("command recording started: app=%s", exe or "?")
             logsetup.text("command recording window title: %r", title[:100])
@@ -736,11 +753,19 @@ class LocalFlowApp:
             logsetup.text("command instruction: %r", instruction[:150])
             # a calculation asked without a leading question word ("if I split 147 dollars four ways how much does
             # each person pay") is a question too: the card shows the computed result instead of a typed guess; so is
-            # a currency conversion ("15 USD to IDR"), which needs a web search for today's rate
+            # a currency conversion ("15 USD to IDR"), which needs a web search for today's rate, and a conversion with
+            # no verb ("9'3\" in inches"): the speech model drops the "what is" of a question said fast
+            conv = units.convert(instruction)
             if cfg.get("command_mode.answer_questions", True) and \
                     (ask.is_question(instruction) or self._web_question(instruction) or
-                     pycalc.calc_question(instruction) or pycalc.currency_question(instruction)):
+                     pycalc.calc_question(instruction) or pycalc.currency_question(instruction) or
+                     (conv is not None and not conv.typed) or pycalc.bare_conversion(instruction) or
+                     units.talk(instruction) == units.WHOLE):
                 return self._answer_question(rid, instruction, target, dur, res.ms, t_rel)
+            if conv is None and cfg.get("command_mode.answer_questions", True) and units.talk(instruction) == units.HALF:
+                # "9 foot 3 inches": half of a conversion. The model would make something up and type it
+                return self._command_failed("not sure what was asked", instruction, exe, title, dur, rid=rid,
+                                            toast=f"Heard “{instruction.rstrip('.')}”, say it again")
             selection = ""
             if self._can_capture(exe):
                 if not wait_modifiers_released(2.0):
@@ -758,7 +783,10 @@ class LocalFlowApp:
                 log.info("command: selection %s", f"{len(selection)} chars" if selection else "none")
             else:
                 log.info("command: %s is generate-only (no selection capture)", exe or "unknown app")
-            text, info = self.cleaner.command(instruction, selection, exe, on_status=self._status_cb(rid))
+            if conv is not None and not selection:      # worked out exactly, no model needed
+                text, info = conv.answer, {"llm": False, "ms": 0, "reason": "", "exact": True}
+            else:
+                text, info = self.cleaner.command(instruction, selection, exe, on_status=self._status_cb(rid))
             if not text:
                 why = info.get("reason") or "no answer"
                 return self._command_failed(why, instruction, exe, title, dur, rid=rid,
@@ -766,10 +794,7 @@ class LocalFlowApp:
             if foreground_hwnd() != hwnd:
                 return self._command_failed("window changed", instruction, exe, title, dur, output=text,
                                             toast="Window changed - result saved to history", rid=rid)
-            ins = insert_text(text, mode=cfg.get("insert.mode", "paste"),
-                              restore=bool(cfg.get("insert.restore_clipboard", True)),
-                              restore_delay_ms=int(cfg.get("insert.restore_delay_ms", 300)), require_release=True,
-                              target_hwnd=hwnd)
+            ins, field = self._insert_command(text, hwnd)
             if not ins.get("ok", True):
                 why = {"modifiers held": "keys still held"}.get(ins.get("reason"), ins.get("reason") or "insert failed")
                 toast = {"keys still held": "Keys held", "window changed": "Window changed"}.get(why, "Couldn't insert")
@@ -778,7 +803,7 @@ class LocalFlowApp:
             self.last_text = text
             total_ms = int((time.perf_counter() - t_rel) * 1000)
             note = f"  [on selection: {len(selection)} chars]" if selection else ""
-            note += _calc_note(info)
+            note += _calc_note(info, exact=bool(info.get("exact")))
             try:
                 self.history.record_stats(kind="command")
             except Exception:
@@ -792,10 +817,7 @@ class LocalFlowApp:
             log.info("command done: stt %d ms | llm %d ms | total %d ms | %s -> %d chars", res.ms, info.get("ms", 0),
                      total_ms, exe or "?", len(text))
             logsetup.text("command output: %r", text[:120])
-            if info.get("calc") == "declined":      # typed from the model's memory: say so, there is no card
-                self._job_ov(rid, "info", pycalc.TYPED_NOT_CALCULATED)
-            else:
-                self._job_ov(rid, "hidden")
+            self._command_done_ui(rid, instruction, text, info, ins, field, bool(selection))
         except ModelUnloaded:
             log.info("command dropped: speech model unloaded (game mode)")
             self._job_ov(rid, "hidden")
@@ -805,6 +827,61 @@ class LocalFlowApp:
                                  toast="Command failed", rid=rid)
         finally:
             self._fg_end(rid)
+
+    def _insert_command(self, text: str, hwnd: int) -> tuple[dict, str]:
+        """Type a command's result like a dictation (no text box focused: copied to the clipboard), but strictly:
+        only into ``hwnd`` and never with keys held. Returns (insert info, what the field probe said)."""
+        cfg = self.cfg
+        seen = []
+
+        def probe(c):
+            seen.append(fieldprobe.probe(c))
+            return seen[-1]
+
+        def insert(t, **kw):
+            return insert_text(t, require_release=True, target_hwnd=hwnd, **kw)
+        info = fieldprobe.deliver(text, cfg=cfg, insert=insert, copy=set_clipboard_text, probe_fn=probe,
+                                  mode=cfg.get("insert.mode", "paste"),
+                                  restore=bool(cfg.get("insert.restore_clipboard", True)),
+                                  restore_delay_ms=int(cfg.get("insert.restore_delay_ms", 300))) or {}
+        return info, seen[0].kind if seen else fieldprobe.UNKNOWN
+
+    def _command_done_ui(self, rid, instruction: str, text: str, info: dict, ins: dict, field: str,
+                         on_selection: bool) -> None:
+        """How a finished command ends on screen. It always ends with something: a paste into a window with no text
+        box looks exactly like a lost answer, so the pill never just fades out."""
+        declined = info.get("calc") == "declined"       # typed from the model's memory: say so
+        if ins.get("copied"):
+            return self._show_card(rid, instruction, text, CARD_COPIED)
+        if info.get("python") or info.get("exact"):     # a short computed result: worth reading twice
+            return self._show_card(rid, instruction, text, CARD_TYPED_CALC)
+        if field != fieldprobe.FIELD and not on_selection and len(text) <= CARD_TYPED_MAX:      # maybe typed into nothing
+            return self._show_card(rid, instruction, text, pycalc.TYPED_NOT_CALCULATED if declined else CARD_TYPED)
+        if declined:
+            return self._job_ov(rid, "info", pycalc.TYPED_NOT_CALCULATED)
+        with self._rec_lock:            # "Typed" is only worth saying right now, not after the next recording
+            if not self._newer_recording(rid):
+                self._ov("info", CARD_TYPED)
+
+    def _show_card(self, rid, question: str, ans: str, label: str = ANSWER_LABEL, duration_ms: int = 0) -> None:
+        """The answer card. When a newer recording has the pill, the card waits and is shown after it
+        (_flush_toasts) instead of being dropped."""
+        ms = duration_ms or min(15000, 4000 + 50 * len(ans))
+        with self._rec_lock:
+            if not self._newer_recording(rid):
+                self._card_now(question, ans, ms, label)
+                return
+            self._late.append((time.monotonic(), question, ans, ms, label))
+        log.info("answer waits: a new recording is in progress")
+        self.bridge.toast.emit("answer", "")
+
+    def _card_now(self, question: str, ans: str, ms: int, label: str) -> None:
+        self._answer_until = time.monotonic() + ms / 1000.0     # before the gate is released (finally)
+        self._last_card = (time.monotonic(), question, ans)
+        if label and label != ANSWER_LABEL:
+            self.overlay.show_answer(question, ans, ms, label)
+        else:
+            self.overlay.show_answer(question, ans, ms)     # shown even with ui.overlay off, like errors
 
     def _question_selection(self, hwnd: int, exe: str) -> str:
         """Selected text for a question about it ("what does this mean"); "" whenever it can't be read safely.
@@ -937,21 +1014,14 @@ class LocalFlowApp:
         log.info("command answer (%s): llm %d ms | total %d ms | %d chars", "llm" if info.get("llm") else "local",
                  info.get("ms", 0), total_ms, len(ans))
         logsetup.text("command answer: %r", ans[:120])
-        if self._recording or self._rec_id != rid:      # a newer recording started meanwhile: its UI wins
-            log.info("answer not shown: a new recording is in progress")
-            return
         duration_ms = min(15000, 4000 + 50 * len(ans))
-        spoken_s = self._speak_answer(rid, ans)
+        spoken_s = 0.0 if self._newer_recording(rid) else self._speak_answer(rid, ans)
         if spoken_s > 0:        # keep the card up while the answer is read out
             duration_ms = max(duration_ms, int(spoken_s * 1000) + 2000)
-        self._answer_until = time.monotonic() + duration_ms / 1000.0     # before the gate is released (finally)
         label = webanswer.answer_label(ANSWER_LABEL, web.domains, ans) if web is not None and web.searched else ""
         if not label or label == ANSWER_LABEL:  # searched: the pill above the card names the sites it came from
             label = _calc_label(info, exact=quick)
-        if label and label != ANSWER_LABEL:
-            self.overlay.show_answer(question, ans, duration_ms, label)
-        else:
-            self.overlay.show_answer(question, ans, duration_ms)    # shown even with ui.overlay off, like errors
+        self._show_card(rid, question, ans, label, duration_ms)
 
     def _speak_answer(self, rid, ans: str) -> float:
         """Read a question's answer aloud (command_mode.speak_answers). Seconds of speech expected, 0 = not spoken."""
@@ -1195,6 +1265,9 @@ class LocalFlowApp:
         if state == "update":
             self._update_notice()
             return
+        if state == "answer":           # an answer finished during a newer recording (_show_card)
+            self._flush_toasts()
+            return
         log.info("notify (%s)", state)
         logsetup.text("notify: %s", text)
         self._toasts.append((state, text))
@@ -1209,7 +1282,7 @@ class LocalFlowApp:
         if upd is None or not self.cfg.get("ui.overlay", True) or self._game_ui:
             return
         text = upd.notice_text()
-        if not text or self._recording or self.gate.busy() or self._toasts or \
+        if not text or self._recording or self.gate.busy() or self._toasts or self._late or \
                 self._answer_until > time.monotonic():
             return
         cur = getattr(self.overlay, "current_state", None)
@@ -1222,22 +1295,45 @@ class LocalFlowApp:
         upd.notice_shown()
         self.overlay.set_state("update", text)
 
+    def _flush_later(self, ms: int) -> None:
+        if not self._toast_timer:
+            self._toast_timer = True
+
+            def again():
+                self._toast_timer = False
+                self._flush_toasts()
+            QTimer.singleShot(ms, again)
+
     def _flush_toasts(self) -> None:
-        if not self._toasts:
+        if not (self._toasts or self._late):
             return
         if self._game_ui:
             self._toasts.clear()
+            self._late.clear()
             return
         left = self._answer_until - time.monotonic()        # an answer card is showing: let it finish first
         if self._recording or self.gate.busy() or left > 0:
-            if not self._toast_timer:
-                self._toast_timer = True
-
-                def again():
-                    self._toast_timer = False
-                    self._flush_toasts()
-                busy = self._recording or self.gate.busy()
-                QTimer.singleShot(1000 if busy else int(left * 1000) + 250, again)
+            busy = self._recording or self.gate.busy()
+            return self._flush_later(1000 if busy else int(left * 1000) + 250)
+        if self._late:
+            # the newer job's own result ("Couldn't answer: ...", "Typed") is still up: it goes away by itself
+            cur = getattr(self.overlay, "current_state", None)
+            if cur is not None and cur() in ("error", "info"):
+                return self._flush_later(300)
+            with self._rec_lock:        # re-checked: a recording may have started since (its pill comes after this card)
+                while self._late and not (self._recording or self.gate.busy()):
+                    at, question, ans, ms, label = self._late.pop(0)
+                    if self._last_card[1:] == (question, ans) and self._last_card[0] > at:
+                        continue        # asked again and already answered
+                    if time.monotonic() - at > LATE_CARD_S:
+                        saved = self.cfg.get("history.enabled", True)
+                        self._toasts.append(("info", LATE_TOAST if saved else LATE_TOAST_OFF))    # too old for a card
+                        continue
+                    self._card_now(question, ans, ms, label)
+                    return self._flush_later(ms + 250)
+                if self._late:
+                    return self._flush_later(1000)
+        if not self._toasts:
             return
         # one pill at a time: the latest error wins over any info (an error must not be hidden by a later success)
         errors = [t for t in self._toasts if t[0] == "error"]
@@ -1429,7 +1525,8 @@ class LocalFlowApp:
             log.exception("status refresh failed")
 
     def _overlay_free(self) -> bool:
-        return not (self._recording or self.gate.busy() or self._game_ui)
+        return not (self._recording or self.gate.busy() or self._game_ui or self._late or
+                    self._answer_until > time.monotonic())      # a loading pill must not wipe an answer card
 
     def _show_loading(self, text: str) -> None:
         """Model (re)load starts: tray status + a "loading" pill that stays until _end_loading. A running dictation

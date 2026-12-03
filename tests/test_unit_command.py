@@ -224,7 +224,11 @@ class AppBase(unittest.TestCase):
             mock.patch.object(app_mod, "wait_modifiers_released", return_value=True),
             mock.patch.object(app_mod, "foreground_hwnd", return_value=111),
             mock.patch.object(app_mod.winutil, "window_info", return_value=("notepad.exe", "doc - Notepad")),
+            mock.patch.object(app_mod.fieldprobe, "probe", side_effect=self._probe),
+            mock.patch.object(app_mod.fieldprobe, "warm"),
         ]
+        self.field = app_mod.fieldprobe.FIELD       # what the text box check says
+        self.shell = False
         self.mocks = [p.start() for p in self.patches]
         self.capture = self.mocks[1]
         self.fg = self.mocks[3]
@@ -233,6 +237,9 @@ class AppBase(unittest.TestCase):
         for p in self.patches:
             p.stop()
         ta.AppWiring.tearDown(self)
+
+    def _probe(self, *a, **k):
+        return app_mod.fieldprobe.Decision(self.field, "test", self.shell)
 
     def _insert(self, text, **kw):
         self.inserted.append((text, kw))
@@ -618,11 +625,11 @@ class QuestionFlow(AppBase):
         a.cleaner.answer.side_effect = answer
         self.say("Who wrote Pride and Prejudice?")
         self.speak("command")
-        a._recording = False
         self.assertEqual(getattr(a.overlay, "answers", []), [])
+        self.assertEqual(a._answer_until, 0.0)
+        a._recording = False
         self.assertEqual(a.last_text, "Jane Austen")
         self.assertEqual(a.history.list()[0]["cleaned"], "Jane Austen")
-        self.assertEqual(a._answer_until, 0.0)
         self.assertGateIdle()
 
     def test_late_answer_not_shown_after_newer_recording_released(self):
@@ -684,7 +691,7 @@ class CalcCard(QuestionFlow):
     def test_computed_answer_is_labelled_and_noted(self):
         a = self.app
         self.answer_with("12 inches", python=True, calc="ok")
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
         self.assertEqual(a.overlay.answers[0][1], "12 inches")
@@ -693,7 +700,7 @@ class CalcCard(QuestionFlow):
     def test_declined_answer_says_not_calculated(self):
         a = self.app
         self.answer_with("About 12 inches.", calc="declined")
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         self.assertEqual(a.overlay.labels, [pycalc.LABEL_NOT_CALCULATED])
         raw = a.history.list()[0]["raw"]
@@ -720,7 +727,7 @@ class CalcCard(QuestionFlow):
     def test_failed_calculation_shows_an_error_never_a_number(self):
         a = self.app
         a.cleaner.answer.return_value = ("", {"llm": False, "ms": 0, "reason": pycalc.REASON_FAILED, "calc": "failed"})
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         self.assertIn(("error", "Couldn't answer: " + pycalc.REASON_FAILED), a.overlay.calls)
         self.assertEqual(getattr(a.overlay, "answers", []), [])
@@ -736,7 +743,7 @@ class CalcCard(QuestionFlow):
             k["on_status"](pycalc.STATUS_RUNNING)
             return "12 inches", {"llm": True, "ms": 9, "reason": "", "python": True, "calc": "ok"}
         a.cleaner.answer.side_effect = answer
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         seen = [c for c in a.overlay.calls if c[0] in ("processing", "answer")]
         self.assertEqual(seen[-4:], [("processing", pycalc.STATUS_WRITING), ("processing", pycalc.STATUS_RETRY),
@@ -750,7 +757,7 @@ class CalcCard(QuestionFlow):
             k["on_status"](pycalc.STATUS_WRITING)
             return "12 inches", {"llm": True, "ms": 9, "reason": "", "python": True, "calc": "ok"}
         a.cleaner.answer.side_effect = answer
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         self.assertNotIn(("processing", pycalc.STATUS_WRITING), a.overlay.calls)
 
@@ -768,7 +775,7 @@ class CalcCard(QuestionFlow):
     def test_bare_conversion_is_still_typed(self):
         a = self.app
         a.cleaner.command.return_value = ("6.21 mi", {"llm": True, "ms": 7, "reason": "", "python": True, "calc": "ok"})
-        self.say("convert 10 kilometers to miles")
+        self.say("convert 3 gigabytes to megabytes")
         self.speak("command")
         a.cleaner.answer.assert_not_called()
         self.assertEqual(self.inserted[0][0], "6.21 mi")
@@ -783,18 +790,19 @@ class CalcCard(QuestionFlow):
             statuses.append(pycalc.STATUS_WRITING)
             return "about 6 miles", {"llm": True, "ms": 7, "reason": "", "calc": "declined"}
         a.cleaner.command.side_effect = command
-        self.say("convert 10 kilometers to miles")
+        self.say("convert 3 gigabytes to megabytes")
         self.speak("command")
         self.assertIn(("processing", pycalc.STATUS_WRITING), a.overlay.calls)
         self.assertIn(pycalc.NOTE_NOT_CALCULATED, a.history.list()[0]["raw"])
         self.assertEqual(a.overlay.calls[-1], ("info", pycalc.TYPED_NOT_CALCULATED))   # no card: the pill says it
 
-    def test_typed_computed_result_just_hides_the_pill(self):
+    def test_typed_computed_result_shows_its_card(self):
         a = self.app
         a.cleaner.command.return_value = ("6.21 mi", {"llm": True, "ms": 7, "reason": "", "python": True, "calc": "ok"})
-        self.say("convert 10 kilometers to miles")
+        self.say("convert 3 gigabytes to megabytes")
         self.speak("command")
-        self.assertEqual(a.overlay.calls[-1], ("hidden", ""))
+        self.assertEqual(a.overlay.calls[-1], ("answer", "6.21 mi"))
+        self.assertEqual(a.overlay.labels, [app_mod.CARD_TYPED_CALC])
 
     def test_searched_answer_after_a_decline_names_the_sites(self):
         a = self.app
@@ -804,7 +812,7 @@ class CalcCard(QuestionFlow):
             web.searched, web.provider, web.domains = True, "searxng", ["nfl.com"]
             return "about 12 inches", {"llm": True, "ms": 9, "reason": "", "calc": "declined"}
         a.cleaner.answer.side_effect = answer
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         self.assertEqual(a.overlay.labels, ["Answer · nfl.com"])     # a web answer: its sources, not the calc label
         raw = a.history.list()[0]["raw"]
@@ -815,7 +823,7 @@ class CalcCard(QuestionFlow):
         a = self.app
         self.answer_with("12 inches", python=True, calc="ok")
         with mock.patch.object(a, "_speak_answer", return_value=3.0) as sp:
-            self.say("How many inches in a foot?")
+            self.say("What is a 20% tip on 63.50 dollars?")
             self.speak("command")
         sp.assert_called_once()
         self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
@@ -825,7 +833,7 @@ class CalcCard(QuestionFlow):
         a = self.app
         a.cfg.set("command_mode.web_search", True, save=False)
         self.answer_with("12 inches", python=True, calc="ok")      # the calculator answered: no search ran
-        self.say("How many inches in a foot?")
+        self.say("What is a 20% tip on 63.50 dollars?")
         self.speak("command")
         self.assertEqual(a.overlay.labels, [pycalc.LABEL_CALCULATED])
         self.assertIn("web", a.cleaner.answer.call_args.kwargs)

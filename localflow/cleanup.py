@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 import requests
 
-from . import ask, keepwords, learn, logsetup, modeldl, pycalc, styles, textproc
+from . import ask, keepwords, learn, logsetup, modeldl, pycalc, styles, textproc, units
 from .paths import PROJECT_DIR, DATA_DIR, MODELS_DIR
 
 log = logging.getLogger(__name__)
@@ -1271,6 +1271,7 @@ class Cleaner:
         """Route ``request`` to the calculator: run_python on, a Python to run it with, NOTHING selected (code is
         never run on a prompt that carries selected text) and the request passes the calculation pre-gate
         (stricter with ``insert``: the result is typed into the document)."""
+        request = units.spell_lengths(request)
         return (not selection and bool(self.cfg.get("command_mode.run_python", True))
                 and pycalc.looks_like_calc(request, insert=insert) and pycalc.available())
 
@@ -1281,6 +1282,7 @@ class Cleaner:
         info["calc"] says what happened: "ok", "declined" (None returned) or "failed". ``on_status`` gets the pill
         texts: writing the script, running it (only when that takes longer than pycalc.RUNNING_DELAY_S), fixing it."""
         s = self.server
+        request = units.spell_lengths(request)      # 9'3" -> 9 feet 3 inches
         deadline = time.perf_counter() + float(self.cfg.get("command_mode.timeout_s", 30.0))
         py_timeout = float(self.cfg.get("command_mode.python_timeout_s", 5.0))
         retry: Optional[tuple[str, str]] = None
@@ -1459,7 +1461,8 @@ class Cleaner:
                     # no search after a decline: "Writing code…" may still be up (the web only resets what it showed)
                     reset = _DelayedStatus(on_status, STATUS_WORKING, pycalc.MIN_STATUS_S)
             if body is None:
-                body, timeout, why = self.answer_request(question, selection, app_name, now)
+                body, timeout, why = self.answer_request(question if selection else units.spell_lengths(question),
+                                                         selection, app_name, now)
                 if body is None:
                     info["reason"] = why
                     return "", info
