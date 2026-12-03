@@ -299,8 +299,7 @@ class NewerRecording(_Base):
 
         def busy():                     # a recording starts between the idle check and the lock
             calls.append(1)
-            a._recording = len(calls) > 1
-            return real()
+            return len(calls) > 1 or real()
         with mock.patch.object(app_mod.QTimer, "singleShot") as timer, mock.patch.object(a.gate, "busy", busy):
             a._answer_until, a._toast_timer = 0.0, False
             a._flush_toasts()
