@@ -11,3 +11,7 @@ tests/*.png
 tests/bench_audio/
 tests/bench_out/
 dist/
+
+# voz experiment
+voz/node_modules/
+.devtmp/

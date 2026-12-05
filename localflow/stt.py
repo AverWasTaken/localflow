@@ -180,6 +180,18 @@ class ModelUnloaded(RuntimeError):
     """transcribe() was called while the model is unloaded (game mode)."""
 
 
+ENGINES = ("whisper", "voz")
+
+
+def engine_of(cfg) -> str:
+    """stt.engine: "whisper" (default) or "voz" (experimental Node sidecar, see voz.py)."""
+    try:
+        v = str((cfg.get("stt", {}) or {}).get("engine", "whisper") or "whisper").strip().lower()
+    except Exception:
+        return "whisper"
+    return v if v in ENGINES else "whisper"
+
+
 class Transcriber:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -191,6 +203,7 @@ class Transcriber:
         self.error: Optional[str] = None
         self.load_ms = 0
         self.on_stage = None        # optional callback(text): "Downloading speech model ..." / "Loading speech model ..."
+        self.engine = "whisper"     # what is loaded now: "whisper" or "voz" (self.model is then the VozClient)
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ loading
@@ -238,20 +251,28 @@ class Transcriber:
         self._stage("Loading speech model..." if local else "Downloading speech model (first start only)...")
         return path
 
-    def _install(self, model, device: str, compute: str, name: str) -> None:
+    def _install(self, model, device: str, compute: str, name: str, engine: str = "whisper") -> None:
         with self._lock:
+            old, old_engine = self.model, self.engine
             self.model = model
+            self.engine = engine
             self.device, self.compute, self.model_name = device, compute, name
+        if old is not None and old is not model and old_engine == "voz":
+            old.stop()          # switched back to Whisper: end the Voz sidecar
 
     def unload(self) -> None:
         """Drop the model and give its weights back to the GPU (waits for a running transcription)."""
         with self._lock:
             self.ready = False
             m, self.model = self.model, None
+            engine, self.engine = self.engine, "whisper"
             self.device, self.compute, self.model_name = "unloaded", "?", "?"
             if m is not None:
                 try:
-                    m.model.unload_model()
+                    if engine == "voz":
+                        m.stop()
+                    else:
+                        m.model.unload_model()
                 except Exception:
                     log.debug("unload_model failed", exc_info=True)
             del m
@@ -260,9 +281,23 @@ class Transcriber:
         log.info("STT unloaded")
 
     def load(self, strict: bool = False, device: Optional[str] = None, compute: Optional[str] = None,
-             name: Optional[str] = None, cpu_threads: Optional[int] = None) -> None:
+             name: Optional[str] = None, cpu_threads: Optional[int] = None, engine: Optional[str] = None) -> None:
         """Load the model from cfg ``stt.*`` (or the given overrides). With ``strict`` a failure raises instead of
-        silently falling back to the CPU model."""
+        silently falling back to the CPU model.
+
+        stt.engine "voz" starts the Voz sidecar instead (only without overrides: the game-mode CPU model and other
+        explicit loads stay Whisper). When Voz cannot start, Whisper loads as usual (unless ``strict``)."""
+        if str(self.error or "").startswith("Voz:") and engine is None:
+            self.error = None
+        if (engine or engine_of(self.cfg)) == "voz" and device is None and compute is None and name is None:
+            try:
+                self._load_voz()
+                return
+            except Exception as e:
+                if strict:
+                    raise
+                log.error("!!! Voz failed to start (%s: %s) - using Whisper !!!", type(e).__name__, e)
+                self.error = f"Voz: {type(e).__name__}: {e}"
         add_cuda_dll_dirs()
         from faster_whisper import WhisperModel
         self._patch_dynamic_padding()
@@ -299,6 +334,59 @@ class Transcriber:
         log.info("STT ready: model=%s device=%s compute=%s load=%d ms", self.model_name, self.device,
                  self.compute, self.load_ms)
 
+    def _load_voz(self) -> None:
+        from . import voz
+        t0 = time.perf_counter()
+        st = self.cfg.get("stt", {})
+        ep = str(st.get("voz_ep", "auto") or "auto")
+        if self.engine == "voz" and self.model is not None and self.model.alive() and self.model.ep_wanted == ep:
+            client = self.model                 # already running (e.g. a reload for an unrelated stt key)
+        else:
+            def on_download(frac: float) -> None:
+                if frac < 1.0:
+                    self._stage("Downloading Voz model (first start only)...")
+            self._stage("Loading Voz model...")
+            client = voz.VozClient(ep=ep, on_download=on_download)
+            client.start()
+            if self.model is not None:
+                self.unload()                   # give Whisper's GPU memory back (or end the old Voz server)
+        self._install(client, f"voz-{client.ep}", client.ep, voz.MODEL_NAME, engine="voz")
+        self.error = None
+        self.load_ms = int((time.perf_counter() - t0) * 1000)
+        self.ready = True
+        log.info("STT ready: engine=voz ep=%s load=%d ms", client.ep, self.load_ms)
+
+    def _voz_failed(self, e: Exception) -> None:
+        """The Voz server died during a request, hung, or could not be restarted: switch to Whisper for the rest of
+        the session (the lock is held, so the next request already uses it). A crash during a request is not retried
+        on Voz (the same audio would likely crash it again). A later stt config change or game exit tries Voz again."""
+        log.error("!!! Voz stopped working (%s: %s) - switching to Whisper !!!", type(e).__name__, e)
+        err = f"Voz: {type(e).__name__}: {e}"
+        self.ready = False
+        try:
+            self.load(engine="whisper")
+        except Exception as e2:
+            # Whisper failed too: stay "ready" with the dead Voz client so the next dictation tries a Voz restart
+            # instead of every dictation being dropped as "not ready"
+            log.error("Whisper fallback failed too (%s: %s)", type(e2).__name__, e2)
+            self.ready = True
+            self.error = err
+            raise
+        self.error = err
+
+    def _transcribe_voz(self, audio: np.ndarray) -> STTResult:
+        res = STTResult(duration_s=len(audio) / 16000.0, speech_s=len(audio) / 16000.0)
+        t0 = time.perf_counter()
+        r = self.model.transcribe(audio)
+        res.ms = int((time.perf_counter() - t0) * 1000)
+        text = " ".join(str(r.get("text") or "").split())
+        if not _norm(text):
+            res.dropped = "no speech (voz)"
+            return res
+        res.text = text
+        res.segments = [(text, 0.0, 0.0)]
+        return res
+
     def _warmup(self, model) -> None:
         t = time.perf_counter()
         rng = np.random.default_rng(0)
@@ -321,6 +409,13 @@ class Transcriber:
         st = self.cfg.get("stt", {})
         if self.model is None:
             raise ModelUnloaded("speech model is unloaded (game mode)")
+        if self.engine == "voz":
+            try:
+                return self._transcribe_voz(audio)      # Voz has no hotwords, prompt or language option
+            except Exception as e:
+                if self.model.alive():
+                    raise                               # this one request failed; the server is fine
+                self._voz_failed(e)                     # then transcribe this audio with Whisper below
         res = STTResult(duration_s=len(audio) / 16000.0)
         t0 = time.perf_counter()
         lang = st.get("language", "en")
@@ -392,6 +487,14 @@ class Transcriber:
             audio = np.asarray(audio, dtype=np.float32)
             if audio.size < 1600:       # < 0.1 s
                 return []
+            if self.engine == "voz":
+                from .voz import words_to_segments
+                try:
+                    return words_to_segments(self.model.transcribe(audio).get("words"), offset_s)
+                except Exception as e:
+                    if self.model.alive():
+                        raise
+                    self._voz_failed(e)
             segs_iter, info = self.model.transcribe(
                 audio, beam_size=int(st.get("beam_size", 1)), language=lang, vad_filter=True,
                 vad_parameters=dict(min_silence_duration_ms=500, speech_pad_ms=200, threshold=0.45),

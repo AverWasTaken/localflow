@@ -133,6 +133,11 @@ def speech_status_text(stt) -> str:
     if stt is None or not getattr(stt, "ready", False):
         return ""
     name, device, compute = (str(getattr(stt, k, "") or "?") for k in ("model_name", "device", "compute"))
+    if getattr(stt, "engine", "whisper") == "voz":
+        where = {"dml": "GPU (DirectML)", "webgpu": "GPU (WebGPU)", "cpu": "CPU"}.get(compute, compute)
+        return f"In use: Voz (Parakeet TDT 0.6B v3) on {where}"
+    if getattr(stt, "error", None) and str(stt.error).startswith("Voz:"):
+        return f"Voz failed to start, using Whisper: {name} ({device})"
     if device == "cuda":
         if compute == "int8_float16":
             return f"In use: {name} on GPU, memory-saving mode (int8_float16)"
@@ -527,6 +532,11 @@ class SettingsWindow(QWidget):
         for code, name in LANGUAGES:
             self.lang_combo.addItem(name, code)
         c.add_row("Language", "Spoken language, or let the model detect it.", self.lang_combo)
+        self.engine_combo = _combo()
+        for code, name in (("whisper", "Whisper (default)"), ("voz", "Voz (experimental)")):
+            self.engine_combo.addItem(name, code)
+        c.add_row("Engine", "Speech engine. Voz runs Parakeet TDT 0.6B v3 in a Node helper and ignores the model, "
+                  "language and dictionary hints. Changing it reloads the model.", self.engine_combo)
         self.model_combo = _combo()
         for code, name in MODELS:
             self.model_combo.addItem(name, code)
@@ -1503,6 +1513,7 @@ class SettingsWindow(QWidget):
 
         _set_combo_data(self.lang_combo, cfg.get("stt.language", "en"))
         _set_combo_data(self.model_combo, cfg.get("stt.model", "large-v3-turbo"))
+        _set_combo_data(self.engine_combo, cfg.get("stt.engine", "whisper") or "whisper")
         _set_combo_data(self.insert_combo, cfg.get("insert.mode", "paste"))
         self.restore_sw.setChecked(bool(cfg.get("insert.restore_clipboard", True)))
         self.space_sw.setChecked(bool(cfg.get("insert.trailing_space", False)))
@@ -1605,7 +1616,8 @@ class SettingsWindow(QWidget):
             "handsfree_key": self._handsfree_key if self.handsfree_sw.isChecked() else "none",
             "mic": {"device": self.mic_combo.currentData() or ""},
             "audio": {"mute_output_while_dictating": self.outmute_sw.isChecked()},
-            "stt": {"model": self.model_combo.currentData(), "language": self.lang_combo.currentData()},
+            "stt": {"model": self.model_combo.currentData(), "language": self.lang_combo.currentData(),
+                    "engine": self.engine_combo.currentData() or "whisper"},
             "insert": {"mode": self.insert_combo.currentData(),
                        "restore_clipboard": self.restore_sw.isChecked(),
                        "trailing_space": self.space_sw.isChecked(),

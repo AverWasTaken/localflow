@@ -76,6 +76,12 @@ class _DictCfg:
         return cur
 
 
+def _stt_engine(data) -> str:
+    """stt.engine of a config dict; a missing key is "whisper" (no reload when Settings first writes it)."""
+    stt = data.get("stt") if isinstance(data, dict) else None
+    return str((stt.get("engine") if isinstance(stt, dict) else None) or "whisper").strip().lower()
+
+
 def _reasoning_budget_in(data) -> int:
     """Reasoning budget the configured cleanup model launches with under config ``data`` (0 = off)."""
     try:
@@ -1084,6 +1090,8 @@ class LocalFlowApp:
         it runs on the CPU fallback (a speech model the user configured for the CPU is fine)."""
         if self.game_active or not self.stt.ready:
             return True
+        if getattr(self.stt, "engine", "whisper") == "voz":
+            return False
         return self.stt.device != str(self.cfg.get("stt.device", "cuda") or "cuda")
 
     def _make_transcripts(self):
@@ -1509,6 +1517,8 @@ class LocalFlowApp:
 
     def _cpu_fallback(self) -> bool:
         """Speech model runs on the CPU although the config asks for the GPU."""
+        if getattr(self.stt, "engine", "whisper") == "voz":
+            return False        # Voz picks its own provider (DirectML / WebGPU / CPU); not a fallback
         return self.stt.device != "cuda" and str(self.cfg.get("stt.device", "cuda")) != "cpu"
 
     def _ready_status(self) -> tuple[str, str]:
@@ -1517,6 +1527,8 @@ class LocalFlowApp:
             return (self._fail_status, "error") if self._fail_status else ("Loading speech model...", "busy")
         self._fail_status = ""
         where = "GPU" if self.stt.device == "cuda" else ("CPU (fallback)" if self._cpu_fallback() else "CPU")
+        if getattr(self.stt, "engine", "whisper") == "voz":
+            where = {"dml": "DirectML", "webgpu": "WebGPU", "cpu": "CPU"}.get(self.stt.compute, self.stt.compute)
         model, mic = getattr(self.stt, "model_name", "?"), getattr(self.audio, "device_name", "?")
         return (f"Ready - {model} on {where} - mic: {mic}",
                 "error" if self._cpu_fallback() else "ready")
@@ -1575,6 +1587,7 @@ class LocalFlowApp:
         # model_reasoning restarts llama-server only when the budget of the configured model changes (editing the
         # budget while reasoning is off, or another model's entry, needs no reload)
         ch.reasoning_launch_changed = _reasoning_budget_in(old) != _reasoning_budget_in(new)
+        ch.engine_changed = _stt_engine(old) != _stt_engine(new)
         threading.Thread(target=self._apply_config, args=(ch,), daemon=True, name="cfg-apply").start()
 
     def _apply_config(self, ch) -> None:
@@ -1614,7 +1627,8 @@ class LocalFlowApp:
             if ch("mic") or ch("audio", "keep_open"):
                 self.audio.reopen()
                 self._refresh_ready_status()
-            if ch("stt", "model") or ch("stt", "device") or ch("stt", "compute_type"):
+            if ch("stt", "model") or ch("stt", "device") or ch("stt", "compute_type") or ch("stt", "voz_ep") \
+                    or getattr(ch, "engine_changed", False):
                 with self._gpu_lock:
                     if self.game_active:
                         # deferred: _game_exit loads from the then-current config

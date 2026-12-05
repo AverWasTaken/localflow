@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 
-from .paths import PROJECT_DIR
+from .paths import IS_DEV_HOME, PROJECT_DIR
 
 log = logging.getLogger(__name__)
 TASK_NAME = "LocalFlow"
@@ -55,6 +55,10 @@ def is_enabled() -> bool:
 
 
 def set_enabled(enable: bool) -> bool:
+    if IS_DEV_HOME:
+        # a dev copy (LOCALFLOW_HOME) never creates or deletes the logon task: there is one per user
+        log.info("autostart: dev data folder (LOCALFLOW_HOME) - task left alone")
+        return not enable
     try:
         exe = task_executable()
         if exe and not _is_inside(exe, PROJECT_DIR):
