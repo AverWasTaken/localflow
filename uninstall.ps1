@@ -1,7 +1,7 @@
 # Stops this copy of LocalFlow and removes the "LocalFlow" startup task if it belongs to this copy (a task that
 # runs a different copy is left alone). Other LocalFlow copies keep running.
 #   -KeepTask  only stop the app, leave the task registered
-#   -Purge     also delete .venv, models, bin, python and the user data in %APPDATA%\LocalFlow
+#   -Purge     also delete installed dependencies, models and the user data in %APPDATA%\LocalFlow
 # Exit codes: 0 ok, 2 this copy is still running, 4 its startup task could not be removed.
 param([switch]$Purge, [switch]$KeepTask, [switch]$Elevated)
 
@@ -55,10 +55,10 @@ if (-not $KeepTask) {
 Write-Host "LocalFlow ($root) stopped."
 
 if ($Purge) {
-    foreach ($d in '.venv', '.venv-tts', 'models', 'bin', 'python', '.uv-cache') {
+    foreach ($d in '.venv', '.venv-tts', 'models', 'bin', 'python', '.uv-cache', '.npm-cache', 'node', 'voz\node_modules') {
         Remove-Item -Recurse -Force (Join-Path $root $d) -ErrorAction SilentlyContinue
     }
     Remove-Item -Recurse -Force (Join-Path $env:APPDATA 'LocalFlow') -ErrorAction SilentlyContinue
-    Write-Host "Purged .venv, .venv-tts, models, bin, python and %APPDATA%\LocalFlow."
+    Write-Host "Purged installed dependencies, models and %APPDATA%\LocalFlow."
 }
 exit 0

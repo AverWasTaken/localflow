@@ -132,7 +132,12 @@ DEFAULTS: dict[str, Any] = {
         "mute_output_while_dictating": True,   # mute the default speakers while recording a dictation / command
     },
     "stt": {
-        "model": "large-v3-turbo",   # or small.en / base.en / a local path
+        # "voz" (default since 1.8: Parakeet TDT 0.6B v3 in a Node helper, see voz.py) or "whisper". Change it in
+        # Settings: the switch downloads the other engine's model first and removes the old one once the new one works
+        "engine": "voz",
+        "pending_engine": "",        # set by the 1.8 update for Whisper users: the switch to try at the next start
+        "voz_ep": "auto",            # Voz provider: auto (DirectML, then WebGPU, then CPU) / dml / webgpu / cpu
+        "model": "large-v3-turbo",   # Whisper model: or small.en / base.en / a local path
         "device": "cuda",
         # "auto": int8_float16 on an NVIDIA card with under 10 GB (stt.SMALL_GPU_MIB), float16 otherwise and when the
         # card's memory cannot be read. int8_float16 needs about 1 GB less GPU memory, same accuracy, slightly slower.
@@ -405,9 +410,43 @@ def _migrate_compute_auto(data: dict) -> bool:
     return False
 
 
+# Languages Voz (NVIDIA Parakeet TDT 0.6B v3) transcribes: the 25 European languages on the model card. Whisper
+# users with another language (or "auto") are not moved to Voz, and Settings does not offer Voz for them.
+VOZ_LANGUAGES = frozenset(("bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt",
+                           "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"))
+VOZ_MARKER = "voz_default_v1"
+
+
+def voz_supports(language) -> bool:
+    return str(language or "").strip().lower() in VOZ_LANGUAGES
+
+
+def _pre_voz_config(user: dict) -> bool:
+    """A config.json written before 1.8 (Voz the default): every 1.7 save has a "migrations" list, and none has an
+    explicit stt.engine (the 1.8 marker is not recorded yet). Fresh installs, reset_to_defaults() and install.ps1's
+    stub config have no "migrations" list; a file that names an engine keeps it."""
+    done = user.get("migrations")
+    if not isinstance(done, list) or VOZ_MARKER in done:
+        return False
+    stt = user.get("stt")
+    return not (isinstance(stt, dict) and str(stt.get("engine") or "").strip())
+
+
+def _keep_whisper_for_now(data: dict) -> None:
+    """Update from 1.7: stay on Whisper (its model is on disk) and switch to Voz in the background once the Voz model
+    downloaded and works (engines.py). Languages Voz does not know stay on Whisper for good."""
+    stt = data.get("stt")
+    if not isinstance(stt, dict):
+        return
+    stt["engine"] = "whisper"
+    stt["pending_engine"] = "voz" if voz_supports(stt.get("language", "en")) else ""
+
+
 MIGRATIONS = {"email_style_v1": _migrate_email_style, "casual_format_v1": _migrate_casual_format,
               "casual_format_v2": _migrate_casual_code, "model_defaults_v1": _migrate_model_defaults,
-              "grammar_v1": _migrate_grammar, "compute_auto_v1": _migrate_compute_auto}
+              "grammar_v1": _migrate_grammar, "compute_auto_v1": _migrate_compute_auto,
+              # decided on the raw file in Config._load_locked (the defaults already say "voz" here)
+              VOZ_MARKER: lambda data: False}
 
 
 def apply_migrations(data: dict) -> bool:
@@ -658,6 +697,8 @@ class Config:
         try:
             user = parse_config(raw)
             data = deep_merge(DEFAULTS, user)
+            if _pre_voz_config(user):
+                _keep_whisper_for_now(data)
             migrated = apply_migrations(data)
         except ConfigParseError as e:
             self._set_broken(raw, e.reason, e.line, e.col)

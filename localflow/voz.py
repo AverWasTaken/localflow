@@ -1,8 +1,9 @@
-"""Voz speech-to-text (experimental): Desert Ant Labs' Parakeet TDT 0.6B v3 build, run in a Node sidecar.
+"""Voz speech-to-text (the default engine): Desert Ant Labs' Parakeet TDT 0.6B v3 build, run in a Node sidecar.
 
 Desert Ant's terms only allow the Voz weights to run through their own SDKs, so the model is never loaded in Python:
 ``voz/voz_server.mjs`` runs the official ``@desert-ant-labs/voz`` package on onnxruntime-node and this module talks
-to it with JSON lines over stdin/stdout (audio as base64 float32). Set up once with ``npm install`` in ``voz/``.
+to it with JSON lines over stdin/stdout (audio as base64 float32). install.ps1 puts a portable Node in ``node/`` and
+runs ``npm ci`` in ``voz/``; the model bundle (~385 MB) downloads into ``models/voz`` on first use.
 """
 from __future__ import annotations
 
@@ -19,21 +20,28 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from .paths import DATA_DIR, PROJECT_DIR
+from .paths import DATA_DIR, MODELS_DIR, PROJECT_DIR
 
 log = logging.getLogger(__name__)
 
 ENGINE = "voz"
-LABEL = "Voz (experimental)"
+LABEL = "Voz"
 MODEL_NAME = "voz-parakeet-tdt-0.6b-v3"
 VOZ_DIR = PROJECT_DIR / "voz"
 SERVER_SCRIPT = VOZ_DIR / "voz_server.mjs"
 VOZ_LOG = DATA_DIR / "voz-server.log"
+NODE_EXE = PROJECT_DIR / "node" / "node.exe"     # portable Node from install.ps1
+# The SDK's model cache: always LocalFlow's own folder (DAL_CACHE_ROOT), so the uninstaller removes it and an engine
+# switch can delete exactly this bundle. The SDK puts it under desert-ant-models/desert-ant-labs/voz/<version>/web.
+CACHE_ROOT = MODELS_DIR / "voz"
+LICENSE_STATE = DATA_DIR / "voz-license.json"   # the SDK's install ID and license (voz_server.mjs --state)
+BUNDLE_SIZE_MB = 385                            # measured download (6 files, 384,832,967 bytes)
 SAMPLE_RATE = 16000
-LOAD_TIMEOUT_S = 1200          # first start: includes the download of the ~409 MB bundle
+LOAD_TIMEOUT_S = 1200          # first start: includes the download of the ~385 MB bundle
 CACHED_LOAD_TIMEOUT_S = 180    # bundle already on disk (a cached load takes ~5 s on DirectML)
 RESTART_TIMEOUT_S = 120        # restart after a crash
 TRANSCRIBE_TIMEOUT_S = 180
+RETRY_AFTER_S = 15             # a failed (re)start is not tried again sooner: one dictation never waits for it twice
 CREATE_NO_WINDOW = 0x08000000
 EPS = ("auto", "dml", "webgpu", "cpu")
 
@@ -43,6 +51,8 @@ class VozUnavailable(RuntimeError):
 
 
 def find_node() -> Optional[str]:
+    if NODE_EXE.is_file():
+        return str(NODE_EXE)
     exe = shutil.which("node")
     if exe:
         return exe
@@ -54,14 +64,101 @@ def find_node() -> Optional[str]:
     return None
 
 
-def bundle_cached() -> bool:
-    """True when the SDK's disk cache already holds the encoder weights (same root rule as its platform-node.js:
-    DAL_CACHE_ROOT, else XDG_CACHE_HOME, else ~/.cache)."""
+def bundle_dir(root=None):
+    """The folder the SDK keeps every Voz model version in (the one an engine switch deletes)."""
+    from pathlib import Path
+    return Path(root or CACHE_ROOT) / "desert-ant-models" / "desert-ant-labs" / "voz"
+
+
+def bundle_cached(root=None) -> bool:
+    """True when LocalFlow's Voz cache already holds the encoder weights. The SDK writes each file under a temporary
+    name and renames it when complete, so a file that exists is whole."""
     import glob
-    root = os.environ.get("DAL_CACHE_ROOT") or os.environ.get("XDG_CACHE_HOME") \
-        or os.path.join(os.path.expanduser("~"), ".cache")
-    return bool(glob.glob(os.path.join(root, "desert-ant-models", "desert-ant-labs", "voz", "*", "web",
-                                       "encoder.onnx.data")))
+    return bool(glob.glob(os.path.join(str(bundle_dir(root)), "*", "web", "encoder.onnx.data")))
+
+
+def sidecar_env() -> dict:
+    env = dict(os.environ)
+    env["DAL_CACHE_ROOT"] = str(CACHE_ROOT)
+    return env
+
+
+def check_installed() -> str:
+    """The sidecar's Node path; raises VozUnavailable when Node, the script or its npm packages are missing."""
+    node = find_node()
+    if not node:
+        raise VozUnavailable("Voz needs Node.js (node.exe not found)")
+    if not SERVER_SCRIPT.is_file():
+        raise VozUnavailable(f"Voz sidecar missing: {SERVER_SCRIPT}")
+    if not (VOZ_DIR / "node_modules" / "@desert-ant-labs" / "voz").is_dir():
+        raise VozUnavailable(f"Voz npm packages missing in {VOZ_DIR} (reinstall LocalFlow)")
+    return node
+
+
+def sidecar_args(node: str, ep: str, prefetch: bool = False) -> list:
+    args = [node, str(SERVER_SCRIPT), "--ep", ep, "--state", str(LICENSE_STATE)]
+    return args + ["--prefetch"] if prefetch else args
+
+
+def prefetch(ep: str = "cpu", on_download: Optional[Callable[[float], None]] = None,
+             timeout: float = LOAD_TIMEOUT_S, cancel: Optional[threading.Event] = None,
+             popen=subprocess.Popen, log_path=VOZ_LOG) -> str:
+    """Download the model bundle if needed, load it and run the probe in a separate sidecar (``--prefetch``) that
+    exits when done; nothing stays running. Returns the provider that loaded. Raises VozUnavailable with the
+    sidecar's reason (offline, download error, load error), or when ``cancel`` is set or ``timeout`` passes."""
+    node = check_installed()
+    ep = ep if ep in EPS else "cpu"
+    events: queue.Queue = queue.Queue()
+    with open(log_path, "ab") as err:
+        proc = popen(sidecar_args(node, ep, prefetch=True), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                     stderr=err, cwd=str(VOZ_DIR), env=sidecar_env(),
+                     creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+    job = VozClient._assign_job(proc)
+    threading.Thread(target=VozClient._read, args=(proc, events), name="voz-prefetch-io", daemon=True).start()
+    deadline = time.monotonic() + timeout
+    ready: Optional[dict] = None
+    error = ""
+    try:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise VozUnavailable("cancelled")
+            if time.monotonic() > deadline:
+                raise VozUnavailable(f"timed out after {int(timeout)} s")
+            try:
+                ev = events.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            kind = ev.get("ev")
+            if kind == "download":
+                if on_download is not None:
+                    try:
+                        on_download(float(ev.get("fraction") or 0.0))
+                    except Exception:
+                        log.debug("voz prefetch on_download callback failed", exc_info=True)
+            elif kind == "ready":
+                ready = ev
+            elif kind == "error":
+                error = str(ev.get("message") or "load failed")
+            elif kind == "disconnected":
+                break
+        try:
+            code = proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            code = None
+        if ready is not None and code == 0:
+            return str(ready.get("ep") or ep)
+        raise VozUnavailable(error or f"the Voz helper exited with code {code} (see {log_path})")
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        if job is not None:
+            try:
+                job.Close()
+            except Exception:
+                pass
 
 
 def words_to_segments(words, offset_s: float = 0.0, gap_s: float = 0.8,
@@ -109,26 +206,30 @@ class VozClient:
         self._job = None
         self._events: queue.Queue = queue.Queue()
         self._next_id = 0
+        self._failed_at = 0.0           # time.monotonic() of the last failed start; its error in _failed_err
+        self._failed_err: Optional[BaseException] = None
 
     # ------------------------------------------------------------------ process
     def start(self, timeout: Optional[float] = None) -> None:
+        try:
+            self._start(timeout)
+        except BaseException as e:
+            self._failed_at, self._failed_err = time.monotonic(), e
+            raise
+        self._failed_at, self._failed_err = 0.0, None
+
+    def _start(self, timeout: Optional[float]) -> None:
         if timeout is None:
             timeout = CACHED_LOAD_TIMEOUT_S if bundle_cached() else LOAD_TIMEOUT_S
-        node = find_node()
-        if not node:
-            raise VozUnavailable("Voz needs Node.js (node.exe not found on PATH)")
-        if not SERVER_SCRIPT.is_file():
-            raise VozUnavailable(f"Voz sidecar missing: {SERVER_SCRIPT}")
-        if not (VOZ_DIR / "node_modules" / "@desert-ant-labs" / "voz").is_dir():
-            raise VozUnavailable(f"Voz npm packages missing: run `npm install` in {VOZ_DIR}")
+        node = check_installed()
         self._events = queue.Queue()
         t0 = time.perf_counter()
         try:
             with open(self._log_path, "ab") as err:
                 self._proc = self._popen(
-                    [node, str(SERVER_SCRIPT), "--ep", self.ep_wanted],
+                    sidecar_args(node, self.ep_wanted),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, cwd=str(VOZ_DIR),
-                    creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    env=sidecar_env(), creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
             self._job = self._assign_job(self._proc)
             threading.Thread(target=self._read, args=(self._proc, self._events), name="voz-io",
@@ -233,10 +334,15 @@ class VozClient:
         if audio.size < SAMPLE_RATE // 10:
             return {"text": "", "words": [], "ms": 0, "duration": audio.size / SAMPLE_RATE, "ep": self.ep}
         if not self.alive():
+            if self._failed_err is not None and time.monotonic() - self._failed_at < RETRY_AFTER_S:
+                # it just failed to start: do not make this request wait for another try
+                raise VozUnavailable(str(self._failed_err) or type(self._failed_err).__name__)
             if self._proc is not None:
                 log.warning("voz: server exited - restarting")
+            else:
+                log.info("voz: starting the server (it was not running)")
             self.stop(graceful=False)
-            self.start(RESTART_TIMEOUT_S)
+            self.start(RESTART_TIMEOUT_S if bundle_cached() else None)
         self._next_id += 1
         rid = self._next_id
         req = {"cmd": "transcribe", "id": rid,

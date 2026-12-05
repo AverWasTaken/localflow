@@ -1,4 +1,5 @@
-"""Speech-to-text: faster-whisper (CTranslate2) kept warm on the GPU, with hallucination filtering."""
+"""Speech-to-text: Voz (the default, a Node sidecar, see voz.py) or faster-whisper (CTranslate2) kept warm on the GPU,
+with hallucination filtering."""
 from __future__ import annotations
 
 import glob
@@ -43,6 +44,10 @@ MODEL_REPOS = {
     "medium.en": "Systran/faster-whisper-medium.en",
     "large-v3": "Systran/faster-whisper-large-v3",
 }
+
+# the files faster-whisper's own download fetches. A local lookup must name them too: huggingface_hub 2.x calls a
+# snapshot downloaded with allow_patterns "incomplete" (README.md, .gitattributes missing) without them
+WHISPER_FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 
 _dll_dirs_added = False
 
@@ -174,22 +179,51 @@ class STTResult:
     dropped: str = ""            # reason if the transcript was discarded
     avg_logprob: float = 0.0
     segments: list = field(default_factory=list)
+    engine: str = ""             # "voz" when the Voz engine produced the text (Whisper fallback leaves it empty)
 
 
 class ModelUnloaded(RuntimeError):
     """transcribe() was called while the model is unloaded (game mode)."""
 
 
-ENGINES = ("whisper", "voz")
+class SpeechUnavailable(RuntimeError):
+    """Voz is down and no Whisper model is on disk to take over. The message is shown to the user; the next
+    dictation tries to start Voz again."""
+
+
+ENGINES = ("voz", "whisper")
+DEFAULT_ENGINE = "voz"
 
 
 def engine_of(cfg) -> str:
-    """stt.engine: "whisper" (default) or "voz" (experimental Node sidecar, see voz.py)."""
+    """stt.engine: "voz" (default, Node sidecar, see voz.py) or "whisper"."""
     try:
-        v = str((cfg.get("stt", {}) or {}).get("engine", "whisper") or "whisper").strip().lower()
+        v = str((cfg.get("stt", {}) or {}).get("engine", DEFAULT_ENGINE) or DEFAULT_ENGINE).strip().lower()
     except Exception:
-        return "whisper"
-    return v if v in ENGINES else "whisper"
+        return DEFAULT_ENGINE
+    return v if v in ENGINES else DEFAULT_ENGINE
+
+
+def whisper_model_for(cfg) -> str:
+    """The Whisper model a load would use now: stt.model, or stt.cpu_fallback_model when it asks for the GPU and
+    there is no CUDA device (the same rule as Transcriber.load)."""
+    st = cfg.get("stt", {}) or {}
+    name = str(st.get("model", "large-v3-turbo") or "large-v3-turbo")
+    if str(st.get("device", "cuda") or "cuda") == "cuda" and _cuda_device_count() == 0:
+        return str(st.get("cpu_fallback_model", "small.en") or "small.en")
+    return name
+
+
+def whisper_on_disk(name: str) -> bool:
+    """A local folder, or a Hugging Face repo already in the cache (never downloads)."""
+    if os.path.isdir(name):
+        return True
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(MODEL_REPOS.get(name, name), local_files_only=True, allow_patterns=WHISPER_FILES)
+        return True
+    except Exception:
+        return False
 
 
 class Transcriber:
@@ -226,14 +260,18 @@ class Transcriber:
         ft.pad_or_trim = dyn
         ft._lf_patched = True
 
-    def _resolve(self, name: str) -> tuple[str, bool]:
+    def _resolve(self, name: str, local_only: bool = False) -> tuple[str, bool]:
+        """(path or repo id, on disk). ``local_only``: raise instead of handing faster-whisper a repo to download
+        (fallbacks never download)."""
         if os.path.isdir(name):
             return name, True
         repo = MODEL_REPOS.get(name, name)
         try:
             from huggingface_hub import snapshot_download
-            return snapshot_download(repo, local_files_only=True), True
+            return snapshot_download(repo, local_files_only=True, allow_patterns=WHISPER_FILES), True
         except Exception:
+            if local_only:
+                raise FileNotFoundError(f"Whisper model {name} is not downloaded") from None
             return repo, False   # let faster-whisper download it
 
     def _stage(self, text: str) -> None:
@@ -244,9 +282,9 @@ class Transcriber:
             except Exception:
                 log.debug("on_stage callback failed", exc_info=True)
 
-    def _resolve_staged(self, name: str) -> str:
+    def _resolve_staged(self, name: str, local_only: bool = False) -> str:
         """_resolve + tell the UI whether this is a (possibly long, first run) download or a load from disk."""
-        path, local = self._resolve(name)
+        path, local = self._resolve(name, local_only)
         log.info("speech model %s: %s", name, "loading from disk" if local else "not cached - downloading")
         self._stage("Loading speech model..." if local else "Downloading speech model (first start only)...")
         return path
@@ -281,23 +319,41 @@ class Transcriber:
         log.info("STT unloaded")
 
     def load(self, strict: bool = False, device: Optional[str] = None, compute: Optional[str] = None,
-             name: Optional[str] = None, cpu_threads: Optional[int] = None, engine: Optional[str] = None) -> None:
+             name: Optional[str] = None, cpu_threads: Optional[int] = None, engine: Optional[str] = None,
+             voz_ep: Optional[str] = None, local_only: bool = False) -> None:
         """Load the model from cfg ``stt.*`` (or the given overrides). With ``strict`` a failure raises instead of
-        silently falling back to the CPU model.
+        silently falling back.
 
-        stt.engine "voz" starts the Voz sidecar instead (only without overrides: the game-mode CPU model and other
-        explicit loads stay Whisper). When Voz cannot start, Whisper loads as usual (unless ``strict``)."""
+        stt.engine "voz" (or ``engine="voz"``) starts the Voz sidecar (``voz_ep`` overrides stt.voz_ep: game mode's
+        CPU variant), unless a Whisper device / compute / model is given. When Voz cannot start, a Whisper model that
+        is already on disk takes over; nothing is downloaded for that. With no Whisper on disk the transcriber stays
+        on a stopped Voz client: dictation then reports the Voz error and tries to start Voz again.
+        ``local_only``: the Whisper load never downloads (the engine switch downloaded it before)."""
         if str(self.error or "").startswith("Voz:") and engine is None:
             self.error = None
         if (engine or engine_of(self.cfg)) == "voz" and device is None and compute is None and name is None:
             try:
-                self._load_voz()
+                self._load_voz(voz_ep)
                 return
             except Exception as e:
                 if strict:
                     raise
-                log.error("!!! Voz failed to start (%s: %s) - using Whisper !!!", type(e).__name__, e)
-                self.error = f"Voz: {type(e).__name__}: {e}"
+                log.error("!!! Voz failed to start (%s: %s) - trying Whisper from disk !!!", type(e).__name__, e)
+                voz_err = f"Voz: {type(e).__name__}: {e}"
+            try:
+                self._load_whisper(local_only=True, voz_fallback=True)
+            except Exception as e2:
+                log.error("no Whisper model on disk to take over from Voz (%s: %s) - Voz is tried again on the "
+                          "next dictation", type(e2).__name__, e2)
+                self._voz_down(voz_err, voz_ep)
+                return
+            self.error = voz_err
+            return
+        self._load_whisper(strict, device, compute, name, cpu_threads, local_only)
+
+    def _load_whisper(self, strict: bool = False, device: Optional[str] = None, compute: Optional[str] = None,
+                      name: Optional[str] = None, cpu_threads: Optional[int] = None, local_only: bool = False,
+                      voz_fallback: bool = False) -> None:
         add_cuda_dll_dirs()
         from faster_whisper import WhisperModel
         self._patch_dynamic_padding()
@@ -313,7 +369,8 @@ class Transcriber:
             compute, why = resolve_compute_type(compute, device)
             if why:
                 log.info("speech model compute type %s (%s)", compute, why)
-            path = self._resolve_staged(name)
+            path = self._resolve_staged(name, local_only)
+            self._drop_voz()
             extra = {"cpu_threads": int(cpu_threads)} if cpu_threads else {}
             model = WhisperModel(path, device=device, compute_type=compute, **extra)
             self._warmup(model)
@@ -321,11 +378,14 @@ class Transcriber:
         except Exception as e:
             if strict:
                 raise
-            log.error("!!! GPU/primary STT load FAILED (%s: %s) - falling back to CPU int8 %s !!!",
-                      type(e).__name__, e, st.get("cpu_fallback_model", "small.en"))
-            self.error = f"{type(e).__name__}: {e}"
             fb = st.get("cpu_fallback_model", "small.en")
-            path = self._resolve_staged(fb)
+            log.error("!!! GPU/primary STT load FAILED (%s: %s) - falling back to CPU int8 %s !!!",
+                      type(e).__name__, e, fb)
+            if not str(self.error or "").startswith("Voz:"):      # keep why Voz is not in use
+                self.error = f"{type(e).__name__}: {e}"
+            # a fallback for Voz never downloads; Whisper's own GPU -> CPU fallback fetches small.en as before
+            path = self._resolve_staged(fb, local_only or voz_fallback)
+            self._drop_voz()
             model = WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=8)
             self._warmup(model)
             self._install(model, "cpu", "int8", fb)
@@ -334,44 +394,84 @@ class Transcriber:
         log.info("STT ready: model=%s device=%s compute=%s load=%d ms", self.model_name, self.device,
                  self.compute, self.load_ms)
 
-    def _load_voz(self) -> None:
+    def _drop_voz(self) -> None:
+        """End a Voz sidecar before Whisper loads (a Voz on DirectML must not share the GPU with it). Called only once
+        the Whisper model is known to be on disk (or about to download), so a missing model keeps the Voz client."""
+        if self.model is not None and self.engine == "voz":
+            self.unload()
+
+    def _voz_stage_cb(self):
+        """on_download callback for a Voz start: percent on the loading pill and tray while the bundle downloads.
+        The SDK may only report whole files (fraction 1), so the percent shows only when it reports less."""
+        last = [-1]
+
+        def on_download(frac: float) -> None:
+            if 0.0 < frac < 1.0:
+                pct = int(frac * 100)
+                if pct != last[0]:
+                    last[0] = pct
+                    self._stage(f"Downloading Voz model... {pct}%")
+        return on_download
+
+    def _load_voz(self, ep_override: Optional[str] = None) -> None:
         from . import voz
         t0 = time.perf_counter()
         st = self.cfg.get("stt", {})
-        ep = str(st.get("voz_ep", "auto") or "auto")
+        ep = str(ep_override or st.get("voz_ep", "auto") or "auto")
         if self.engine == "voz" and self.model is not None and self.model.alive() and self.model.ep_wanted == ep:
             client = self.model                 # already running (e.g. a reload for an unrelated stt key)
         else:
-            def on_download(frac: float) -> None:
-                if frac < 1.0:
-                    self._stage("Downloading Voz model (first start only)...")
-            self._stage("Loading Voz model...")
-            client = voz.VozClient(ep=ep, on_download=on_download)
-            client.start()
+            if voz.bundle_cached():
+                self._stage("Loading Voz model...")
+            else:
+                self._stage(f"Downloading Voz model (first start only, about {voz.BUNDLE_SIZE_MB} MB)...")
             if self.model is not None:
-                self.unload()                   # give Whisper's GPU memory back (or end the old Voz server)
+                self.unload()       # unload first: Whisper and Voz on DirectML together can push Voz onto the CPU
+            client = voz.VozClient(ep=ep, on_download=self._voz_stage_cb())
+            client.start()
         self._install(client, f"voz-{client.ep}", client.ep, voz.MODEL_NAME, engine="voz")
         self.error = None
         self.load_ms = int((time.perf_counter() - t0) * 1000)
         self.ready = True
         log.info("STT ready: engine=voz ep=%s load=%d ms", client.ep, self.load_ms)
 
+    def _voz_down(self, err: str, ep_override: Optional[str] = None) -> None:
+        """Voz could not start and there is no Whisper model on disk: keep a stopped Voz client "ready" so the next
+        dictation tries to start it again (and reports this error if it still fails) instead of waiting for a model
+        that never loads."""
+        from . import voz
+        if self.model is not None:
+            self.unload()
+        ep = str(ep_override or self.cfg.get("stt", {}).get("voz_ep", "auto") or "auto")
+        client = voz.VozClient(ep=ep, on_download=self._voz_stage_cb())
+        self._install(client, "voz-?", "?", voz.MODEL_NAME, engine="voz")
+        self.error = err
+        self.ready = True
+
     def _voz_failed(self, e: Exception) -> None:
-        """The Voz server died during a request, hung, or could not be restarted: switch to Whisper for the rest of
-        the session (the lock is held, so the next request already uses it). A crash during a request is not retried
-        on Voz (the same audio would likely crash it again). A later stt config change or game exit tries Voz again."""
+        """The Voz server died during a request, hung, or could not be (re)started: switch to Whisper for the rest
+        of the session when its model is on disk (the lock is held, so the next request already uses it). A crash
+        during a request is not retried on Voz (the same audio would likely crash it again). A later stt config
+        change or game exit tries Voz again. Without a Whisper model on disk this raises SpeechUnavailable and the
+        next request tries Voz again."""
         log.error("!!! Voz stopped working (%s: %s) - switching to Whisper !!!", type(e).__name__, e)
         err = f"Voz: {type(e).__name__}: {e}"
+        # game mode's CPU Voz: whatever takes over stays on the CPU (the GPU belongs to the game)
+        cpu = getattr(self.model, "ep_wanted", "") == "cpu"
+        kw = dict(device="cpu", compute="int8", name=self.cfg.get("stt", {}).get("cpu_fallback_model", "small.en"),
+                  cpu_threads=4) if cpu else {}
         self.ready = False
         try:
-            self.load(engine="whisper")
+            self._load_whisper(local_only=True, voz_fallback=True, **kw)
         except Exception as e2:
-            # Whisper failed too: stay "ready" with the dead Voz client so the next dictation tries a Voz restart
-            # instead of every dictation being dropped as "not ready"
-            log.error("Whisper fallback failed too (%s: %s)", type(e2).__name__, e2)
+            # stay "ready" with the dead Voz client so the next dictation tries a Voz restart instead of every
+            # dictation being dropped as "not ready"
+            log.error("no Whisper model on disk to take over (%s: %s)", type(e2).__name__, e2)
+            if self.model is None or self.engine != "voz":     # Whisper got as far as ending the Voz client
+                self._voz_down(err, "cpu" if cpu else None)
             self.ready = True
             self.error = err
-            raise
+            raise SpeechUnavailable(f"Voz speech engine failed: {e}") from e
         self.error = err
 
     def _transcribe_voz(self, audio: np.ndarray) -> STTResult:
@@ -379,12 +479,16 @@ class Transcriber:
         t0 = time.perf_counter()
         r = self.model.transcribe(audio)
         res.ms = int((time.perf_counter() - t0) * 1000)
+        if str(self.error or "").startswith("Voz:"):        # it started again after a failure
+            self.error = None
+            self.device, self.compute = f"voz-{self.model.ep}", self.model.ep
         text = " ".join(str(r.get("text") or "").split())
         if not _norm(text):
             res.dropped = "no speech (voz)"
             return res
         res.text = text
         res.segments = [(text, 0.0, 0.0)]
+        res.engine = "voz"
         return res
 
     def _warmup(self, model) -> None:
@@ -413,8 +517,8 @@ class Transcriber:
             try:
                 return self._transcribe_voz(audio)      # Voz has no hotwords, prompt or language option
             except Exception as e:
-                if self.model.alive():
-                    raise                               # this one request failed; the server is fine
+                if self.model.alive():               # this one request failed; the server is fine: say why
+                    raise SpeechUnavailable(str(e) or "Voz transcription failed") from e
                 self._voz_failed(e)                     # then transcribe this audio with Whisper below
         res = STTResult(duration_s=len(audio) / 16000.0)
         t0 = time.perf_counter()

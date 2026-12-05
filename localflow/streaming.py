@@ -26,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import learn, logsetup, styles, textproc
+from . import learn, logsetup, styles, textproc, vocabfix
 from .audioutil import normalize, peak_window_rms
 
 log = logging.getLogger(__name__)
@@ -443,11 +443,13 @@ class StreamSession:
         if audio is None:
             with self._lk:
                 audio = self._buf[a:b].copy()
-        text, ms = "", 0
+        text, ms, engine = "", 0, ""
         if len(audio) >= int(0.25 * SR) and peak_window_rms(audio) >= self.silence_rms:
             res = self.stt.transcribe(normalize(audio), hotwords=self.hotwords, initial_prompt=self._prompt() or None)
-            text, ms = res.text.strip(), res.ms
+            text, ms, engine = res.text.strip(), res.ms, getattr(res, "engine", "")
         text = textproc.apply_replacements(text, self.repl)
+        if engine == "voz" and text:        # Voz has no vocabulary input: repair close sound-alikes of dictionary words
+            text = vocabfix.fix_vocabulary(text, self.words)
         self._stt_total += ms
         if kind == "tail":
             self._tail_ms = ms

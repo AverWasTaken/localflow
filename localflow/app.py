@@ -33,11 +33,12 @@ from .overlay import ANSWER_LABEL, Overlay
 from .paths import LOG_PATH, MODELS_DIR
 from .pipeline import Pipeline
 from .streaming import StreamSession
-from .stt import ModelUnloaded, Transcriber
+from .engines import NAMES as ENGINE_NAMES, EngineSwitcher
+from .stt import ModelUnloaded, SpeechUnavailable, Transcriber, engine_of
 from .tts import TtsManager
 from .uifmt import fmt_chord
 from .websearch import WebSearch
-from . import tailnet, units
+from . import tailnet, units, vocabfix
 
 try:    # transcripts / meeting recorder: optional, dictation keeps working if their deps are missing
     from .jobs import JobError, TranscriptService
@@ -77,9 +78,14 @@ class _DictCfg:
 
 
 def _stt_engine(data) -> str:
-    """stt.engine of a config dict; a missing key is "whisper" (no reload when Settings first writes it)."""
-    stt = data.get("stt") if isinstance(data, dict) else None
-    return str((stt.get("engine") if isinstance(stt, dict) else None) or "whisper").strip().lower()
+    """stt.engine of a config dict ("voz" when missing or unknown, like stt.engine_of)."""
+    return engine_of(_DictCfg(data if isinstance(data, dict) else {}))
+
+
+def _speech_error_text(e: BaseException, n: int = 110) -> str:
+    """A speech engine error for the pill: no log file path, not too long."""
+    msg = " ".join(str(e).split()).split(" (see ")[0] or type(e).__name__
+    return msg if len(msg) <= n else msg[: n - 3] + "..."
 
 
 def _reasoning_budget_in(data) -> int:
@@ -186,6 +192,9 @@ class LocalFlowApp:
         self.audio.on_device_change = lambda name: self._refresh_ready_status()
         self.stt = Transcriber(self.cfg)
         self.stt.on_stage = self._on_stt_stage      # "Downloading / Loading speech model ..." on the pill + tray
+        # Voz <-> Whisper switches (Settings picker, the 1.8 update's stt.pending_engine): engines.py
+        self.engines = EngineSwitcher(self.cfg, notify=lambda state, text: self.bridge.toast.emit(state, text),
+                                      in_use=self._engine_in_use)
         self.cleaner = Cleaner(self.cfg)
         self.downloads = modeldl.ModelDownloader()     # the default cleanup model is fetched on first start
         self._dl_pct = -1
@@ -660,7 +669,8 @@ class LocalFlowApp:
         waited = 0.0
         if not self.stt.ready and not self._game_blocks():
             self._job_ov(rid, "processing", "Loading model…")      # not just dots: say why this one takes longer
-        while not self.stt.ready and waited < 120 and not self._shutdown.is_set() and not self._game_blocks():
+        while not self.stt.ready and waited < 120 and not self._shutdown.is_set() and not self._game_blocks() \
+                and not (self._fail_status and not self._loading_msg):     # a failed load: nothing to wait for
             time.sleep(0.25)
             waited += 0.25
         if not self.stt.ready and self._game_blocks():
@@ -668,7 +678,7 @@ class LocalFlowApp:
             self._job_ov(rid, "hidden")
             return False
         if not self.stt.ready:
-            self._job_ov(rid, "error", "Speech model not ready")
+            self._job_ov(rid, "error", self._fail_status or "Speech model not ready")
             self._snd("error")
             return False
         return True
@@ -701,6 +711,10 @@ class LocalFlowApp:
         except ModelUnloaded:
             log.info("dictation dropped: speech model unloaded (game mode)")
             self._job_ov(rid, "hidden")
+        except SpeechUnavailable as e:      # Voz is down and no Whisper on disk: say why; the next one retries Voz
+            log.error("dictation failed: %s", e)
+            self._job_ov(rid, "error", _speech_error_text(e))
+            self._snd("error")
         except Exception:
             log.exception("dictation failed")
             self._job_ov(rid, "error", "Transcription failed")
@@ -751,6 +765,8 @@ class LocalFlowApp:
             words = [x for x in (cfg.get("dictionary", {}) or {}).get("words", []) if str(x).strip()]
             res = self.stt.transcribe(normalize(audio), hotwords=words)
             instruction = (res.text or "").strip()
+            if instruction and getattr(res, "engine", "") == "voz":
+                instruction = vocabfix.fix_vocabulary(instruction, words)
             if not instruction:
                 log.info("command discarded: %s", res.dropped or "empty transcript")
                 self._job_ov(rid, "info", "No command heard")
@@ -827,6 +843,10 @@ class LocalFlowApp:
         except ModelUnloaded:
             log.info("command dropped: speech model unloaded (game mode)")
             self._job_ov(rid, "hidden")
+        except SpeechUnavailable as e:
+            log.error("command failed: %s", e)
+            self._command_failed("error: speech engine unavailable", instruction, exe, title, dur, output=text,
+                                 toast=_speech_error_text(e), rid=rid)
         except Exception as e:
             log.exception("command failed")
             self._command_failed(f"error: {type(e).__name__}", instruction, exe, title, dur, output=text,
@@ -1088,7 +1108,7 @@ class LocalFlowApp:
     def _transcripts_paused(self) -> bool:
         """Background transcript jobs hold while game mode is on, while the speech model is not loaded, and while
         it runs on the CPU fallback (a speech model the user configured for the CPU is fine)."""
-        if self.game_active or not self.stt.ready:
+        if self.game_active or not self.stt.ready or self._voz_down():     # Voz down: the next dictation retries it
             return True
         if getattr(self.stt, "engine", "whisper") == "voz":
             return False
@@ -1397,13 +1417,17 @@ class LocalFlowApp:
             self._ready = True
             if not self.game_active:        # a game may have started while the models were loading
                 self._set_status(*self._ready_status())
-                if self._cpu_fallback():
+                if self._voz_down():
+                    self._end_loading("error", f"Speech engine unavailable: {_speech_error_text(self.stt.error)}",
+                                      force=True)
+                elif self._cpu_fallback():
                     self._end_loading("error", "GPU unavailable - using CPU")
                 else:
                     self._end_loading("info", f"Ready - hold {self._hotkey_name()} to dictate")
             log.info("READY: stt=%s/%s/%s mic=%s", mname, dev, comp, mic)
             if not self.game_active:        # spoken answers: after the dictation models, never under a game
                 self.tts.start()
+                self._start_pending_switch()
         except Exception:
             log.exception("boot failed")
             self._fail_status = "Startup failed - see log"
@@ -1420,8 +1444,11 @@ class LocalFlowApp:
         if self.cfg.get("game_mode.while_active", "off") != "cpu":
             return
         try:
-            self.stt.load(strict=True, device="cpu", compute="int8",
-                          name=self.cfg.get("stt.cpu_fallback_model", "small.en"), cpu_threads=4)
+            if engine_of(self.cfg) == "voz":        # Voz on the CPU (its Whisper fallback may not be on disk)
+                self.stt.load(strict=True, engine="voz", voz_ep="cpu")
+            else:
+                self.stt.load(strict=True, device="cpu", compute="int8",
+                              name=self.cfg.get("stt.cpu_fallback_model", "small.en"), cpu_threads=4)
         except Exception:
             log.exception("game mode: CPU speech model failed to load - dictation stays off")
 
@@ -1467,6 +1494,7 @@ class LocalFlowApp:
                 self._show_loading("Reloading models after game...")
             loaded = False
             delays = (5, 10, 20, 40)
+            loading = engine_of(self.cfg)       # an engine switch is told only about a load of its own engine
             for i in range(len(delays) + 1):
                 if self._game_back():
                     return
@@ -1484,7 +1512,9 @@ class LocalFlowApp:
             try:
                 if not loaded:
                     log.error("game mode: GPU speech model never loaded - falling back to CPU")
-                    self.stt.load()
+                    # a switch committed during the game must not download a CPU model here: like _reload_stt, it
+                    # only uses what is on disk
+                    self.stt.load(local_only=bool(self.engines.committed_to()))
                 try:
                     from faster_whisper.vad import get_vad_model
                     get_vad_model()
@@ -1500,6 +1530,7 @@ class LocalFlowApp:
                 self.game_active = False        # never leave the hotkey dead, whatever failed above
                 self._sync_hotkey()
             self.tts.start()                    # spoken answers come back last (after speech + cleanup models)
+            self._report_switch(loading)        # an engine switch committed during the game was applied just now
             if not self.stt.ready:
                 self._fail_status = "Speech model failed to load - see log"
                 self._set_status(self._fail_status, "error")
@@ -1510,6 +1541,7 @@ class LocalFlowApp:
             if not self.watcher.game_running():     # disabled by hand while the game still runs: no toast over it
                 self._end_loading("info", "Game closed - models reloaded")
             log.info("game mode OFF: models reloaded in %.1fs (stt=%s)", time.perf_counter() - t0, self.stt.device)
+        self._start_pending_switch()            # the update's switch waits while a game runs at start
 
     # ------------------------------------------------------------------ status (tray tooltip + startup pill)
     def _hotkey_name(self) -> str:
@@ -1526,12 +1558,28 @@ class LocalFlowApp:
         if not self.stt.ready:
             return (self._fail_status, "error") if self._fail_status else ("Loading speech model...", "busy")
         self._fail_status = ""
+        mic = getattr(self.audio, "device_name", "?")
+        if self._voz_down():
+            return (f"Speech engine unavailable (retries on next dictation) - mic: {mic}", "error")
         where = "GPU" if self.stt.device == "cuda" else ("CPU (fallback)" if self._cpu_fallback() else "CPU")
+        model = getattr(self.stt, "model_name", "?")
         if getattr(self.stt, "engine", "whisper") == "voz":
-            where = {"dml": "DirectML", "webgpu": "WebGPU", "cpu": "CPU"}.get(self.stt.compute, self.stt.compute)
-        model, mic = getattr(self.stt, "model_name", "?"), getattr(self.audio, "device_name", "?")
+            model = "Voz"
+            where = {"dml": "GPU (DirectML)", "webgpu": "GPU (WebGPU)", "cpu": "CPU"}.get(self.stt.compute,
+                                                                                        self.stt.compute)
         return (f"Ready - {model} on {where} - mic: {mic}",
                 "error" if self._cpu_fallback() else "ready")
+
+    def _voz_down(self) -> bool:
+        """Voz is the engine in use but its sidecar is not running after a failed start (no Whisper on disk)."""
+        stt = self.stt
+        model = getattr(stt, "model", None)
+        if getattr(stt, "engine", "") != "voz" or model is None:
+            return False
+        try:
+            return not model.alive() and str(getattr(stt, "error", "") or "").startswith("Voz:")
+        except Exception:
+            return False
 
     def _refresh_ready_status(self) -> None:
         """Mic / pause changes: rebuild the tray status instead of claiming "Ready" while a model still loads.
@@ -1634,22 +1682,7 @@ class LocalFlowApp:
                         # deferred: _game_exit loads from the then-current config
                         log.info("stt config changed during game mode - applied when the game closes")
                     else:
-                        self.stt.ready = False
-                        self._show_loading("Loading speech model...")
-                        try:
-                            self.stt.load()
-                        except Exception:
-                            # without this the tray stayed on "Reloading..." and dictation said "not ready" for 2 min
-                            log.exception("speech model reload failed")
-                            self._fail_status = "Speech model failed to load - see log"
-                            self._set_status(self._fail_status, "error")
-                            self._end_loading("error", "Speech model failed to load - see log", force=True)
-                        else:
-                            self._set_status(*self._ready_status())
-                            if self._cpu_fallback():
-                                self._end_loading("error", "GPU unavailable - using CPU")
-                            else:
-                                self._end_loading("info", f"Speech model: {self.stt.model_name}")
+                        self._reload_stt(ch)
             if ch("game_mode", "while_active"):
                 with self._gpu_lock:
                     if self.game_active:
@@ -1670,6 +1703,102 @@ class LocalFlowApp:
                 sounds.ensure_sounds(float(self.cfg.get("ui.sound_volume", 0.25)))
         except Exception:
             log.exception("applying config failed")
+
+    # ------------------------------------------------------------------ speech engine reload / switch
+    def _engine_in_use(self, engine: str) -> bool:
+        """``engine`` is loaded and working (a Voz client that failed to start does not count)."""
+        stt = self.stt
+        model = getattr(stt, "model", None)
+        if not stt.ready or model is None or getattr(stt, "engine", "") != engine:
+            return False
+        return engine != "voz" or bool(getattr(model, "alive", lambda: True)())
+
+    def _reload_stt(self, ch) -> None:
+        """stt config changed (_gpu_lock held, not in game mode). An engine change unloads the old engine first,
+        then loads the new one; if that fails the old one comes back. A switch committed by engines.py is told how it
+        went (it deletes the old model only after a load that worked)."""
+        want = engine_of(self.cfg)
+        committed = self.engines.committed_to()
+        if committed != want:
+            committed = ""      # a reload for something else (or read before the commit): the commit's own reload reports
+        engine_changed = bool(getattr(ch, "engine_changed", False))
+        only_engine = engine_changed and not any(ch("stt", k) for k in ("model", "device", "compute_type", "voz_ep"))
+        if only_engine and self._engine_in_use(want):
+            # e.g. a failed switch put stt.engine back to the engine that is still loaded
+            log.info("stt.engine %s is already in use - no reload", want)
+            if committed:
+                self.engines.reload_done(want, True)
+            self.engines.settle()
+            self._set_status(*self._ready_status())
+            return
+        prev = getattr(self.stt, "engine", "") if getattr(self.stt, "model", None) is not None else ""
+        self.stt.ready = False
+        self._show_loading(f"Switching to {ENGINE_NAMES.get(want, want)}..." if engine_changed
+                           else "Loading speech model...")
+        err = ""
+        try:
+            if engine_changed and getattr(self.stt, "model", None) is not None:
+                self.stt.unload()           # the old engine leaves first: never both in GPU memory
+            self.stt.load(local_only=bool(committed))
+        except Exception as e:
+            log.exception("speech model reload failed")
+            err = f"{type(e).__name__}: {e}"
+        ok = self._engine_in_use(want)
+        if engine_changed and not ok:
+            err = err or str(self.stt.error or "") or f"{ENGINE_NAMES.get(want, want)} did not load"
+            if committed:
+                self.engines.reload_done(getattr(self.stt, "engine", ""), False, err)   # config back to prev
+            if prev and prev != want and not self._engine_in_use(prev):
+                log.warning("speech engine %s did not load (%s) - back to %s", want, err, prev)
+                try:
+                    self.stt.load(engine=prev, local_only=True)
+                except Exception:
+                    log.exception("loading %s again failed", prev)
+        elif committed:
+            self.engines.reload_done(want, ok, err)
+        self.engines.settle()
+        if not self.stt.ready:
+            # without this the tray stayed on "Reloading..." and dictation said "not ready" for 2 min
+            self._fail_status = "Speech model failed to load - see log"
+            self._set_status(self._fail_status, "error")
+            self._end_loading("error", "Speech model failed to load - see log", force=True)
+            return
+        self._set_status(*self._ready_status())
+        if engine_changed and not ok:
+            if committed:
+                self._end_loading("hidden", "")     # the switch's own message says what happened
+            else:
+                self._end_loading("error", f"{ENGINE_NAMES.get(want, want)} did not load - using "
+                                  f"{ENGINE_NAMES.get(self.stt.engine, self.stt.engine)}", force=True)
+        elif self._voz_down():
+            self._end_loading("error", f"Speech engine unavailable: {_speech_error_text(self.stt.error)}",
+                              force=True)
+        elif self._cpu_fallback():
+            self._end_loading("error", "GPU unavailable - using CPU")
+        elif engine_changed:
+            self._end_loading("info", f"Now using {ENGINE_NAMES.get(want, want)} for speech recognition")
+        else:
+            self._end_loading("info", f"Speech model: {self.stt.model_name}")
+
+    def _report_switch(self, loaded_for: str) -> None:
+        """After game mode's reload: tell a switch committed during the game whether its engine loaded. Only when
+        that reload was for the switch's engine: a commit that landed during the reload gets its own reload next."""
+        committed = self.engines.committed_to()
+        if committed and committed == loaded_for:
+            ok = self._engine_in_use(committed)
+            self.engines.reload_done(getattr(self.stt, "engine", ""), ok,
+                                     "" if ok else str(self.stt.error or "it did not load"))
+        self.engines.settle()
+
+    def _start_pending_switch(self) -> None:
+        try:
+            self.engines.start_pending(is_game=self.game_active)
+        except Exception:
+            log.exception("starting the pending engine switch failed")
+
+    def switch_engine(self, target: str) -> str:
+        """Settings picker: start a switch to ``target`` ("" = started or nothing to do, else why not)."""
+        return self.engines.switch_to(target)
 
     def _apply_cleanup_model(self, background: bool = False) -> None:
         """Cleanup model (or its launch settings) changed: restart llama-server with it. Dictations meanwhile
@@ -2176,6 +2305,7 @@ class LocalFlowApp:
         log.info("quitting")
         self._shutdown.set()
         self.downloads.cancel_all()     # a model download keeps its .part and resumes on the next start
+        self.engines.shutdown()         # an engine switch download stops; the update retries it next start
         self.outmute.shutdown()         # speakers back on even if we quit mid-dictation
         try:
             self.tts.shutdown("quit")

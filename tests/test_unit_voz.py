@@ -48,9 +48,10 @@ class VozDispatchTest(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_engine_of(self):
-        self.assertEqual(stt.engine_of({}), "whisper")
+        self.assertEqual(stt.engine_of({}), "voz")                  # Voz is the default since 1.8
         self.assertEqual(stt.engine_of({"stt": {"engine": "VOZ"}}), "voz")
-        self.assertEqual(stt.engine_of({"stt": {"engine": "bogus"}}), "whisper")
+        self.assertEqual(stt.engine_of({"stt": {"engine": "Whisper"}}), "whisper")
+        self.assertEqual(stt.engine_of({"stt": {"engine": "bogus"}}), "voz")
 
     def test_load_transcribe_unload(self):
         t = stt.Transcriber(cfg())
@@ -70,6 +71,22 @@ class VozDispatchTest(unittest.TestCase):
         self.assertEqual(t.engine, "whisper")
         with self.assertRaises(stt.ModelUnloaded):
             t.transcribe(np.zeros(16000, dtype=np.float32))
+
+    def test_voz_result_is_stamped_for_the_dictionary_pass(self):
+        t = stt.Transcriber(cfg())
+        t.load()
+        self.assertEqual(t.transcribe(np.zeros(16000, dtype=np.float32)).engine, "voz")
+
+    def test_one_failed_request_shows_the_voz_reason(self):
+        # the server is alive, only this request failed: the user sees why, not a generic "Transcription failed"
+        t = stt.Transcriber(cfg())
+        t.load()
+        with mock.patch.object(t.model, "transcribe",
+                               side_effect=RuntimeError("Voz transcription failed: bad audio")):
+            with self.assertRaises(stt.SpeechUnavailable) as cm:
+                t.transcribe(np.zeros(16000, dtype=np.float32))
+        self.assertIn("bad audio", str(cm.exception))
+        self.assertFalse(t.model.stopped)           # the running server is kept for the next dictation
 
     def test_reload_keeps_running_client_unless_ep_changes(self):
         c = cfg()
@@ -91,13 +108,27 @@ class VozDispatchTest(unittest.TestCase):
             t.load(strict=True)
         self.assertFalse(t.ready)
 
-    def test_failure_falls_back_to_whisper(self):
+    def test_failure_falls_back_to_whisper_on_disk(self):
         FakeClient.fail = voz.VozUnavailable("no node")
         t = stt.Transcriber(cfg())
-        with mock.patch.object(stt, "add_cuda_dll_dirs", side_effect=RuntimeError("whisper path reached")):
-            with self.assertRaises(RuntimeError) as cm:
-                t.load()
-        self.assertIn("whisper path reached", str(cm.exception))
+
+        def whisper(**kw):
+            t.engine, t.model, t.ready = "whisper", mock.Mock(), True
+        with mock.patch.object(t, "_load_whisper", side_effect=whisper) as lw:
+            t.load()
+        self.assertEqual(lw.call_args.kwargs, {"local_only": True, "voz_fallback": True})   # never a download
+        self.assertEqual(t.engine, "whisper")
+        self.assertIn("no node", t.error)
+
+    def test_failure_without_whisper_stays_on_a_stopped_voz(self):
+        FakeClient.fail = voz.VozUnavailable("no node")
+        t = stt.Transcriber(cfg())
+        with mock.patch.object(t, "_load_whisper", side_effect=FileNotFoundError("not downloaded")):
+            t.load()                        # does not raise: boot goes on, dictation reports the Voz error
+        self.assertTrue(t.ready)
+        self.assertEqual(t.engine, "voz")
+        self.assertEqual(t.model.ep, "?")              # never started: the next dictation starts it
+        self.assertTrue(t.error.startswith("Voz:"))
         self.assertIn("no node", t.error)
 
     def test_overrides_stay_whisper(self):
@@ -138,10 +169,10 @@ class VozMidSessionFailureTest(unittest.TestCase):
         def fake_load(*a, **kw):
             calls.append(kw)
             t.engine, t.model, t.ready = "whisper", mock.Mock(), True
-        with mock.patch.object(t, "load", side_effect=fake_load):
+        with mock.patch.object(t, "_load_whisper", side_effect=fake_load):
             with self.assertRaises(Exception):
                 t.transcribe(np.zeros(16000, dtype=np.float32))   # reaches the (fake) Whisper decode
-        self.assertEqual(calls, [{"engine": "whisper"}])
+        self.assertEqual(calls, [{"local_only": True, "voz_fallback": True}])
         self.assertIn("gone", t.error)
         self.assertTrue(t.model.transcribe.called)          # the same audio went to Whisper
 
@@ -154,9 +185,10 @@ class VozMidSessionFailureTest(unittest.TestCase):
             client.stopped = True
             raise voz.VozUnavailable("gone")
         client.transcribe = boom
-        with mock.patch.object(t, "load", side_effect=RuntimeError("no whisper")):
-            with self.assertRaises(RuntimeError):
+        with mock.patch.object(t, "_load_whisper", side_effect=FileNotFoundError("no whisper")):
+            with self.assertRaises(stt.SpeechUnavailable) as cm:
                 t.transcribe(np.zeros(16000, dtype=np.float32))
+        self.assertIn("gone", str(cm.exception))
         self.assertTrue(t.ready)            # the next dictation retries (Voz restart) instead of "not ready"
         self.assertEqual(t.engine, "voz")
         self.assertIn("gone", t.error)
@@ -199,15 +231,16 @@ class AppConfigChangeTest(unittest.TestCase):
 
     def test_engine_change_reloads(self):
         fake = self._run({"stt": {"engine": "whisper"}}, {"stt": {"engine": "voz"}})
-        self.assertTrue(fake.stt.load.called)
+        self.assertTrue(fake._reload_stt.called)
+        self.assertTrue(fake._reload_stt.call_args.args[0].engine_changed)
 
-    def test_missing_engine_equals_whisper(self):
-        fake = self._run({"stt": {}}, {"stt": {"engine": "whisper"}})
-        self.assertFalse(fake.stt.load.called)
+    def test_missing_engine_equals_voz(self):
+        fake = self._run({"stt": {}}, {"stt": {"engine": "voz"}})
+        self.assertFalse(fake._reload_stt.called)
 
     def test_unrelated_change_no_error(self):
         fake = self._run({"ui": {"sound_volume": 0.2}}, {"ui": {"sound_volume": 0.3}})
-        self.assertFalse(fake.stt.load.called)
+        self.assertFalse(fake._reload_stt.called)
 
 
 class WordsToSegmentsTest(unittest.TestCase):

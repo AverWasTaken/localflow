@@ -2,6 +2,54 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.8.0] - 2026-12-05
+
+### Added
+
+- Voz speech engine: Desert Ant Labs' build of NVIDIA Parakeet TDT 0.6B v3, run by a Node.js sidecar
+  (`voz/voz_server.mjs`) through the @desert-ant-labs/voz 6.0.1 SDK on onnxruntime-node 1.31.1. It runs on the GPU
+  through DirectML (any DirectX 12 GPU) and falls back to the CPU. It supports 25 European languages (bg, hr, cs, da,
+  nl, en, et, fi, fr, de, el, hu, it, lv, lt, mt, pl, pt, ro, sk, sl, es, sv, ru, uk).
+- Engine picker in Settings > General > Speech recognition for switching between Voz and Whisper. Switching downloads
+  and tests the new engine's model in the background while dictation keeps using the current engine, and deletes the old
+  model only after the new engine works and the config is saved. The picker is disabled during a switch and shows
+  progress or a failure reason. Settings blocks selecting Voz for languages Voz does not support.
+- Custom dictionary for Voz: because Voz has no vocabulary input, a sound-alike pass (`localflow/vocabfix.py`) runs on
+  Voz output before cleanup. It replaces a word, or a run of up to 3 words, when its consonant sound and spelling are
+  close to a dictionary entry. The pass uses entries made of plain a-z letters (1 to 3 words, 5 or more letters),
+  requires at least 8 letters for fuzzy repair, and never changes text that already matches an entry. On the 4 benchmark
+  clips containing "Kubernetes", raw Voz got 2 of 4 right and the pass got 4 of 4, with no other words changed across
+  all 15 clips. With a 15-word dictionary, it made zero replacements over 8.36 million words of English text. A real
+  word that sounds and is spelled close to a long dictionary entry can still be replaced (for example, "cabernets"
+  became "Kubernetes" with Kubernetes in the dictionary).
+- "Credits and privacy" card in Settings > About with Voz attribution and the license check notice.
+- `scripts/bench_voz.py` to compare Voz and Whisper on the same clips.
+
+### Changed
+
+- Voz is now the default speech engine. Whisper (faster-whisper: large-v3-turbo on the GPU, small.en on the CPU) is
+  still available in Settings > General > Speech recognition.
+- Updating from 1.7.x: configs without an explicit engine start on Whisper and move to Voz automatically using the
+  switching rule above, if the configured language is one Voz supports (others, and "auto", stay on Whisper). If the
+  download fails or the PC is offline, LocalFlow stays on Whisper, keeps the Whisper model, shows "Couldn't download Voz
+  (reason). Still using Whisper. Will try again on next start." and tries again on the next start. Configs that already
+  set Whisper or Voz keep that choice.
+- If Voz fails while running, LocalFlow falls back to Whisper only if a Whisper model is already on disk and never
+  downloads Whisper as a fallback. If no Whisper model is on disk, it shows the Voz error and restarts Voz on the next
+  dictation.
+- When Game mode is set to keep dictating on the CPU and Voz is active, LocalFlow runs Voz on the CPU without
+  downloading Whisper.
+- Setup no longer downloads a Whisper model. It now installs portable Node.js v22.23.5 into `<install>\node` (about 99
+  MB) and the Voz npm packages into `<install>\voz\node_modules` (about 368 MB). On first start, LocalFlow downloads the
+  Voz model (about 385 MB) into `<install>\models\voz` and shows "Downloading Voz model (first start only, about 385
+  MB)..." on the loading pill and in the tray. The uninstaller removes all three along with the install folder.
+- With Voz, the Desert Ant SDK checks its license with events.desertant.com when the model loads (about once a month).
+  It sends an install ID, an app ID ("LocalFlow"), the model and SDK versions, and the platform. It never sends audio or
+  text. The install ID and license are stored in `%APPDATA%\LocalFlow\voz-license.json`, as documented in the README
+  privacy section.
+- Release builds include a Desert Ant API key from the publisher's account, added at build time from a GitHub secret
+  (`installer\build.ps1 -RequireVozKey`). The key is not in the repository.
+
 ## [1.7.12] - 2026-12-03
 
 ### Added

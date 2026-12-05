@@ -1,7 +1,7 @@
 """Headless Whisper vs Voz benchmark over the test WAVs (no GUI, no hotkey, no llama-server).
 
     set LOCALFLOW_HOME=C:\\Users\\Jacob\\localflow-voz-data
-    .venv\\Scripts\\python.exe scripts\\bench_voz.py [--engines whisper,voz-dml,voz-cpu] [--out bench-results.txt]
+    .venv\\Scripts\\python.exe scripts\\bench_voz.py [--engines whisper,voz-dml,voz-cpu] [--out tests/bench_out/bench-results.txt]
 
 Each engine goes through Transcriber.transcribe() (the dictation path) with Jacob's speech settings (large-v3-turbo,
 cuda, compute auto, en, beam 1). One warm-up clip per engine, then every clip once; latency is wall time per call.
@@ -72,6 +72,8 @@ def make(engine: str) -> Transcriber:
     if engine.startswith("voz"):
         st["engine"] = "voz"
         st["voz_ep"] = engine.split("-", 1)[1] if "-" in engine else "auto"
+    else:
+        st["engine"] = "whisper"            # Voz is the default engine: Whisper runs must ask for it
     t = Transcriber(Cfg(stt=st))
     t0 = time.perf_counter()
     t.load(strict=True)
@@ -102,7 +104,7 @@ def run(engine: str, files: list[Path]) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engines", default="whisper,voz-dml,voz-cpu")
-    ap.add_argument("--out", default=str(ROOT / "bench-results.txt"))
+    ap.add_argument("--out", default=str(ROOT / "tests" / "bench_out" / "bench-results.txt"))
     args = ap.parse_args()
     files = clips()
     engines = [e.strip() for e in args.engines.split(",") if e.strip()]
@@ -157,6 +159,7 @@ def main() -> None:
                  f"{tot_dur / max(1e-9, t['ms'] / 1000):.0f}x real time, WER {wer}")
     text = "\n".join(L) + "\n"
     print("\n" + text)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(text, encoding="utf-8")
     print(f"saved {args.out}")
 

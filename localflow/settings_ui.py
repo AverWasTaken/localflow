@@ -23,7 +23,8 @@ from . import __version__
 from . import styles as _styles
 from . import config_notice, learn, logsetup, modeldl
 from .cleanup import list_model_choices, model_display_name, resolve_path, same_model
-from .config import _MAP_KEYS
+from .config import _MAP_KEYS, voz_supports
+from .stt import engine_of
 from .paths import CONFIG_PATH, LOG_PATH, PROJECT_DIR
 
 # ---------------------------------------------------------------- theme (lives in theme.py; re-exported here)
@@ -128,15 +129,45 @@ def search_status_text(st: dict | None) -> str:
         return tpl
 
 
+# Speech engine picker: every user-visible string in one place
+ENGINES = [("voz", "Voz"), ("whisper", "Whisper")]
+ENGINE_HINT = ("Voz (NVIDIA Parakeet TDT 0.6B v3) is the default: fast, 25 European languages. Whisper supports more "
+               "languages and uses your dictionary as hints. Switching downloads the other model and removes the old "
+               "one once the new one works.")
+ENGINE_VOZ_LANGUAGE = "Voz does not support {lang}. Pick a supported language first, or keep Whisper."
+ENGINE_SAVE_LANGUAGE = "Saved. Voz does not support {lang}. Switch the engine to Whisper to use it."
+CREDITS_HTML = (
+    'Speech recognition: Voz by Desert Ant Labs (<a href="https://desertant.com">desertant.com</a>), based on '
+    'NVIDIA Parakeet TDT 0.6B v3 (<a href="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3">'
+    'huggingface.co/nvidia/parakeet-tdt-0.6b-v3</a>), licensed CC BY 4.0 '
+    '(<a href="https://creativecommons.org/licenses/by/4.0/">creativecommons.org/licenses/by/4.0</a>). '
+    'Converted and compressed by Desert Ant Labs.'
+    '<br><br>'
+    'Whisper speech recognition: OpenAI Whisper (<a href="https://github.com/openai/whisper">MIT license</a>), run '
+    'with faster-whisper by SYSTRAN (<a href="https://github.com/SYSTRAN/faster-whisper">MIT license</a>).')
+PRIVACY_TEXT = ("Speech recognition and AI cleanup run on this PC. With Voz, the Desert Ant SDK checks its license "
+                "with Desert Ant about once a month. That check sends an install ID, app ID, model and SDK versions, "
+                "and platform, never audio or text. If you turn on web search for command mode, your question is "
+                "sent to a search service.")
+
+
 def speech_status_text(stt) -> str:
-    """The Settings line under the speech model: what is loaded right now and how ("" = hide: nothing loaded)."""
+    """The Settings line under the speech engine: what is loaded right now and how ("" = hide: nothing loaded)."""
     if stt is None or not getattr(stt, "ready", False):
         return ""
     name, device, compute = (str(getattr(stt, k, "") or "?") for k in ("model_name", "device", "compute"))
+    error = str(getattr(stt, "error", None) or "")
     if getattr(stt, "engine", "whisper") == "voz":
+        model = getattr(stt, "model", None)
+        try:
+            down = model is not None and not model.alive() and error.startswith("Voz:")
+        except Exception:
+            down = False
+        if down:
+            return "Voz is not running (retries on next dictation): " + error[4:].strip()[:160]
         where = {"dml": "GPU (DirectML)", "webgpu": "GPU (WebGPU)", "cpu": "CPU"}.get(compute, compute)
-        return f"In use: Voz (Parakeet TDT 0.6B v3) on {where}"
-    if getattr(stt, "error", None) and str(stt.error).startswith("Voz:"):
+        return f"In use: Voz on {where}"
+    if error.startswith("Voz:"):
         return f"Voz failed to start, using Whisper: {name} ({device})"
     if device == "cuda":
         if compute == "int8_float16":
@@ -532,23 +563,26 @@ class SettingsWindow(QWidget):
         for code, name in LANGUAGES:
             self.lang_combo.addItem(name, code)
         c.add_row("Language", "Spoken language, or let the model detect it.", self.lang_combo)
-        self.engine_combo = _combo()
-        for code, name in (("whisper", "Whisper (default)"), ("voz", "Voz (experimental)")):
+        # applied on its own through the app's engine switch (download first, swap once ready), never by Save
+        self.engine_combo = _NoWheelCombo()
+        self.engine_combo.setFixedWidth(CONTROL_W)
+        for code, name in ENGINES:
             self.engine_combo.addItem(name, code)
-        c.add_row("Engine", "Speech engine. Voz runs Parakeet TDT 0.6B v3 in a Node helper and ignores the model, "
-                  "language and dictionary hints. Changing it reloads the model.", self.engine_combo)
+        self.engine_combo.activated.connect(self._engine_picked)
+        engine_row = c.add_row("Engine", ENGINE_HINT, self.engine_combo)
         self.model_combo = _combo()
         for code, name in MODELS:
             self.model_combo.addItem(name, code)
-        stt_row = c.add_row("Model", "Whisper model. *.en models understand English only. Changing it reloads the "
-                            "model.", self.model_combo)
-        # what is loaded now (GPU / CPU, memory-saving mode); sits under the hint like the search status line
+        self.model_row = c.add_row("Whisper model", "*.en models understand English only. Changing it reloads the "
+                                   "model.", self.model_combo)
+        # what is loaded now (GPU / CPU, memory-saving mode) or how a switch goes; under the hint like the search
+        # status line
         self.speech_status = _label("", role="faint")
         self.speech_status.setObjectName("speechStatus")
         self.speech_status.setWordWrap(True)
         self.speech_status.setContentsMargins(0, 3, 0, 0)
         self.speech_status.hide()
-        stt_row.layout().itemAt(0).layout().addWidget(self.speech_status)
+        engine_row.layout().itemAt(0).layout().addWidget(self.speech_status)
         lay.addWidget(c)
 
         # --- output
@@ -1317,7 +1351,7 @@ class SettingsWindow(QWidget):
             ub = _btn("Check for updates", "mini")
             ub.clicked.connect(lambda: self.app.check_for_updates())
             vl.addWidget(ub)
-        c.add_row("Version", "Fully local push-to-talk dictation. Nothing leaves this PC.", v)
+        c.add_row("Version", "Local push-to-talk dictation.", v)
         # the folder this copy runs from: tells two LocalFlow copies apart (a source checkout and the installed one)
         for title, path in (("Program folder", PROJECT_DIR), ("Config file", CONFIG_PATH), ("Log file", LOG_PATH)):
             box = QWidget()
@@ -1332,6 +1366,22 @@ class SettingsWindow(QWidget):
             bl.addWidget(le, 1)
             bl.addWidget(ob)
             c.add_row(title, "", box, stack=True)
+        lay.addWidget(c)
+        c = Card("Credits and privacy")
+        credits = QLabel(CREDITS_HTML)
+        credits.setObjectName("rowDesc")
+        credits.setTextFormat(Qt.RichText)
+        credits.setOpenExternalLinks(True)
+        credits.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        credits.setWordWrap(True)
+        credits.setContentsMargins(0, 8, 0, 8)
+        c.add_widget(credits)
+        privacy = QLabel(PRIVACY_TEXT)
+        privacy.setObjectName("rowDesc")
+        privacy.setWordWrap(True)
+        privacy.setContentsMargins(0, 8, 0, 14)
+        c.add_widget(privacy)
+        self.credits_label, self.privacy_label = credits, privacy
         lay.addWidget(c)
         lay.addStretch(1)
         return sa
@@ -1513,7 +1563,7 @@ class SettingsWindow(QWidget):
 
         _set_combo_data(self.lang_combo, cfg.get("stt.language", "en"))
         _set_combo_data(self.model_combo, cfg.get("stt.model", "large-v3-turbo"))
-        _set_combo_data(self.engine_combo, cfg.get("stt.engine", "whisper") or "whisper")
+        self._sync_engine_picker()
         _set_combo_data(self.insert_combo, cfg.get("insert.mode", "paste"))
         self.restore_sw.setChecked(bool(cfg.get("insert.restore_clipboard", True)))
         self.space_sw.setChecked(bool(cfg.get("insert.trailing_space", False)))
@@ -1616,8 +1666,7 @@ class SettingsWindow(QWidget):
             "handsfree_key": self._handsfree_key if self.handsfree_sw.isChecked() else "none",
             "mic": {"device": self.mic_combo.currentData() or ""},
             "audio": {"mute_output_while_dictating": self.outmute_sw.isChecked()},
-            "stt": {"model": self.model_combo.currentData(), "language": self.lang_combo.currentData(),
-                    "engine": self.engine_combo.currentData() or "whisper"},
+            "stt": {"model": self.model_combo.currentData(), "language": self.lang_combo.currentData()},
             "insert": {"mode": self.insert_combo.currentData(),
                        "restore_clipboard": self.restore_sw.isChecked(),
                        "trailing_space": self.space_sw.isChecked(),
@@ -1881,10 +1930,13 @@ class SettingsWindow(QWidget):
             return False
         self._refresh_config_status()
         st = self._config_status
+        lang = self.config.get("stt.language", "en")
         if st.get("broken"):
             self._flash(config_notice.SAVED_NOT_WRITTEN, warn=True)
         elif st.get("save_error"):
             self._flash(config_notice.SAVED_WRITE_FAILED, warn=True)
+        elif engine_of(self.config) == "voz" and not voz_supports(lang):
+            self._flash(ENGINE_SAVE_LANGUAGE.format(lang=self._language_name(lang)), warn=True)
         else:
             self._flash("✓  Saved", ok=True)
         self._refresh_search_status()
@@ -1979,9 +2031,70 @@ class SettingsWindow(QWidget):
         self._fill_devices(picks)
 
     def _refresh_speech_status(self) -> None:
-        text = speech_status_text(getattr(self.app, "stt", None) if self.app is not None else None)
+        """What is in use now; while a switch runs, its progress; after one failed, why (above what is in use)."""
+        sw = self._switcher()
+        now = speech_status_text(getattr(self.app, "stt", None) if self.app is not None else None)
+        try:
+            switch = sw.status_text() if sw is not None else ""
+            busy = bool(sw is not None and sw.busy())
+        except Exception:
+            switch, busy = "", False
+        if busy:
+            text = switch
+        elif switch:
+            text = f"{switch}\n{now}" if now else switch
+        else:
+            text = now
         self.speech_status.setText(text)
         self.speech_status.setVisible(bool(text))
+        self._sync_engine_picker()
+
+    # ----- speech engine picker -----
+    def _switcher(self):
+        return getattr(self.app, "engines", None) if self.app is not None else None
+
+    def _sync_engine_picker(self) -> None:
+        """Picker shows the configured engine (a switch changes it only once the new engine is ready); disabled
+        while a switch runs. The Whisper model row only shows for Whisper."""
+        sw = self._switcher()
+        busy = bool(sw is not None and sw.busy())
+        eng = engine_of(self.config)
+        if not self.engine_combo.view().isVisible() and self.engine_combo.currentData() != eng:
+            _set_combo_data(self.engine_combo, eng)
+        self.engine_combo.setEnabled(not busy)
+        self.model_row.setVisible(eng == "whisper")
+
+    def _language_name(self, code) -> str:
+        return dict(LANGUAGES).get(str(code or ""), str(code or "?"))
+
+    def _engine_picked(self, i: int) -> None:
+        target = self.engine_combo.itemData(i)
+        cur = engine_of(self.config)
+        if not target or target == cur:
+            return
+        lang = self.lang_combo.currentData() or self.config.get("stt.language", "en")
+        if target == "voz" and not voz_supports(lang):
+            self._flash(ENGINE_VOZ_LANGUAGE.format(lang=self._language_name(lang)), ok=False)
+            _set_combo_data(self.engine_combo, cur)
+            return
+        if target == "voz" and not voz_supports(self.config.get("stt.language", "en")):
+            self._flash("Save the new language first, then pick Voz.", ok=False)
+            _set_combo_data(self.engine_combo, cur)
+            return
+        if self.app is None or getattr(self.app, "switch_engine", None) is None:
+            _set_combo_data(self.engine_combo, cur)
+            return
+        try:
+            why = self.app.switch_engine(target)
+        except Exception as e:
+            why = f"Could not start the switch: {e}"
+        _set_combo_data(self.engine_combo, cur)     # the config (and this picker) changes once the new one works
+        if why:
+            self._flash(why, ok=False)
+        else:
+            name = dict(ENGINES).get(target, target)
+            self._flash(f"Downloading {name}. Still using {dict(ENGINES).get(cur, cur)} until it is ready.", ok=True)
+        self._refresh_speech_status()
 
     # ----- window behaviour -----
     def hideEvent(self, e):

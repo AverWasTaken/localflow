@@ -12,6 +12,7 @@ tests/bench_audio/
 tests/bench_out/
 dist/
 
-# voz experiment
-voz/node_modules/
-.devtmp/
+/.npm-cache/
+/node/
+/voz/node_modules/
+/voz/api-key.txt

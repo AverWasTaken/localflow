@@ -1,4 +1,4 @@
-// Voz speech-to-text sidecar for LocalFlow (experimental).
+// Voz speech-to-text sidecar for LocalFlow.
 //
 // Runs Desert Ant Labs' Voz (Parakeet TDT 0.6B v3) through the official @desert-ant-labs/voz SDK on
 // onnxruntime-node. The weights are only ever loaded through that SDK (Desert Ant's license terms).
@@ -12,9 +12,21 @@
 //   out  {"ev":"failed","id":1,"message":"..."}       one transcription failed; the server keeps running
 //   in   {"cmd":"quit"}
 //
-// Execution provider: --ep <auto|dml|webgpu|cpu> (or env VOZ_EP). "auto" tries DirectML, then WebGPU, then CPU and
-// reports the one that loaded. An API key, if one is ever needed, is read from env DESERT_ANT_API_KEY.
+// Options:
+//   --ep <auto|dml|webgpu|cpu>  (or env VOZ_EP). "auto" tries DirectML, then WebGPU, then CPU and reports the one
+//                               that loaded.
+//   --state <file>              JSON file that keeps the SDK's install ID and license between starts. Without it the
+//                               SDK keeps them in memory only and every start looks like a new install.
+//   --prefetch                  download the model if needed, load it, run the probe, print the ready line, exit 0.
+//
+// The model bundle is cached under DAL_CACHE_ROOT (LocalFlow sets it to <app>\models\voz).
+// API key (production use): env DESERT_ANT_API_KEY, else api-key.txt next to this script (written by the release
+// build, never committed). With a key the SDK checks its license with Desert Ant on model load (about once a month);
+// that request carries the install ID, app ID, model and SDK versions and platform, never audio or text.
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import { Voz, DesertAnt } from "@desert-ant-labs/voz";
 import * as ort from "onnxruntime-node";
 
@@ -22,17 +34,74 @@ console.log = console.error;          // keep stdout for the protocol even if a 
 console.info = console.error;
 console.debug = console.error;
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 const arg = (name) => {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : undefined;
 };
+const prefetch = process.argv.includes("--prefetch");
+
+// App identity reported in the license check.
+process.env.DAL_APP_ID ||= "LocalFlow";
+globalThis.__dalAppId ||= process.env.DAL_APP_ID;
+
+function apiKey() {
+  const env = (process.env.DESERT_ANT_API_KEY || "").trim();
+  if (env) return env;
+  try {
+    return fs.readFileSync(path.join(HERE, "api-key.txt"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+// File-backed store for the SDK's install ID and license (it calls getItem/setItem synchronously with string
+// values). Written to a temporary file and renamed so a crash never leaves a half-written file.
+function usageStore(file) {
+  let data = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed;
+  } catch {
+    // missing or unreadable: start empty
+  }
+  const save = () => {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data));
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      console.error(`voz: could not save state to ${file}: ${e?.message || e}`);
+    }
+  };
+  return {
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(data, key) ? String(data[key]) : null;
+    },
+    setItem(key, value) {
+      data[key] = String(value);
+      save();
+    },
+    removeItem(key) {
+      if (Object.prototype.hasOwnProperty.call(data, key)) {
+        delete data[key];
+        save();
+      }
+    },
+  };
+}
+
+const stateFile = arg("--state");
+if (stateFile) globalThis.__dalUsageStore = usageStore(stateFile);
 
 const wanted = (arg("--ep") || process.env.VOZ_EP || "auto").toLowerCase();
 const order = wanted === "auto" ? ["dml", "webgpu", "cpu"] : [wanted];
 
 async function load() {
-  if (process.env.DESERT_ANT_API_KEY) DesertAnt.configure({ apiKey: process.env.DESERT_ANT_API_KEY });
+  const key = apiKey();
+  if (key) DesertAnt.configure({ apiKey: key });
   const tried = [];
   let lastErr;
   let lastFrac = -1;
@@ -67,6 +136,7 @@ let state;
 try {
   state = await load();
   send({ ev: "ready", ep: state.ep, load_ms: state.loadMs, tried: state.tried });
+  if (prefetch) process.exit(0);
 } catch (e) {
   send({ ev: "error", message: e.message, tried: e.tried || [] });
   process.exit(1);

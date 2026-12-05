@@ -297,9 +297,17 @@ class AppDeferTests(unittest.TestCase):
         with mock.patch("faster_whisper.vad.get_vad_model"):
             a._game_exit()
         self.assertEqual(waits, [5, 10, 20, 40])
-        self.assertEqual(a.stt.load.call_args_list[-1], mock.call())      # non-strict = CPU fallback allowed
+        # non-strict = CPU fallback allowed (downloads allowed: no engine switch is waiting for this load)
+        self.assertEqual(a.stt.load.call_args_list[-1], mock.call(local_only=False))
         a.cleaner.resume.assert_called_once()
         self.assertFalse(a.game_active)
+
+    def test_exit_cpu_fallback_after_a_committed_switch_uses_only_local_models(self):
+        a, waits = self._exit_app([RuntimeError("oom")] * 5 + [None])
+        with mock.patch.object(a.engines, "committed_to", return_value="whisper"), \
+                mock.patch("faster_whisper.vad.get_vad_model"):
+            a._game_exit()
+        self.assertEqual(a.stt.load.call_args_list[-1], mock.call(local_only=True))
 
     def test_exit_failure_never_leaves_hotkey_dead(self):
         a, waits = self._exit_app([RuntimeError("oom")] * 5 + [RuntimeError("cpu model missing")])

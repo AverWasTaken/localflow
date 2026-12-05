@@ -120,14 +120,16 @@ class PromptMigrationV2(unittest.TestCase):
         on_disk = json.loads(p.read_text(encoding="utf-8"))
         self.assertEqual(on_disk["styles"]["casual"]["prompt"], NEW_PROMPT)
         self.assertEqual(on_disk["migrations"], ["email_style_v1", "casual_format_v1", "casual_format_v2",
-                                                 "model_defaults_v1", "grammar_v1", "compute_auto_v1"])
+                                                 "model_defaults_v1", "grammar_v1", "compute_auto_v1",
+                                                 "voz_default_v1"])
 
     def test_old_prompt_chains_to_new(self):
         p = self.cfg_path(OLD_CASUAL_PROMPT, ["email_style_v1"])
         cfg = Config(path=p)
         self.assertEqual(cfg.get("styles")["casual"]["prompt"], NEW_PROMPT)
         self.assertEqual(cfg.get("migrations"), ["email_style_v1", "casual_format_v1", "casual_format_v2",
-                                                 "model_defaults_v1", "grammar_v1", "compute_auto_v1"])
+                                                 "model_defaults_v1", "grammar_v1", "compute_auto_v1",
+                                                 "voz_default_v1"])
 
     def test_edited_prompt_untouched(self):
         edited = CASUAL_PROMPT_V1 + " Also never use the word lol."

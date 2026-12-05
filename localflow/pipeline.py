@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import learn, logsetup, styles, textproc
+from . import learn, logsetup, styles, textproc, vocabfix
 from .audioutil import normalize, peak_window_rms   # noqa: F401  (re-exported for older callers/tests)
 from .cleanup import Cleaner
 from .history import History
@@ -86,6 +86,8 @@ class Pipeline:
             raw = res.text.strip()
             r["raw"] = raw
             raw_fixed = textproc.apply_replacements(raw, dic.get("replacements", {}))
+            if getattr(res, "engine", "") == "voz":   # Voz has no vocabulary input: repair close sound-alikes of dictionary words
+                raw_fixed = vocabfix.fix_vocabulary(raw_fixed, words)
             whole = textproc.match_snippet_whole(raw_fixed, snippets)
             if whole is not None:
                 text, info = whole, {"llm": False, "ms": 0, "reason": "snippet"}

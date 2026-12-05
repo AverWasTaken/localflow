@@ -45,7 +45,9 @@ jobs:
 
       - name: Build installer
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -Version $env:VERSION
+        env:
+          DESERT_ANT_API_KEY: ${{ secrets.DESERT_ANT_API_KEY }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -Version $env:VERSION -RequireVozKey
 
       # The in-app updater (localflow/updater.py) depends on this: it reads /releases/latest, which skips draft
       # and prerelease releases, and only offers a release that has an asset named exactly

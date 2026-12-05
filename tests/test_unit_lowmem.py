@@ -100,11 +100,12 @@ class ComputeType(unittest.TestCase):
                 built.append((device, compute_type))
         cfg = Config(path=Path(tempfile.mkdtemp()) / "config.json")
         cfg.set("stt.compute_type", cfg_value, save=False)
+        cfg.set("stt.engine", "whisper", save=False)       # Voz is the default engine
         t = stt.Transcriber(cfg)
         with mock.patch.object(faster_whisper, "WhisperModel", FakeWhisper), \
                 mock.patch.object(stt, "add_cuda_dll_dirs", lambda: None), \
                 mock.patch.object(stt.Transcriber, "_patch_dynamic_padding", staticmethod(lambda *a: None)), \
-                mock.patch.object(stt.Transcriber, "_resolve_staged", lambda self, n: n), \
+                mock.patch.object(stt.Transcriber, "_resolve_staged", lambda self, n, local_only=False: n), \
                 mock.patch.object(stt.Transcriber, "_warmup", lambda self, m: None), \
                 mock.patch.object(stt, "_cuda_device_count", lambda: cuda_devices), \
                 mock.patch.object(stt, "gpu_total_mib", lambda: mib):

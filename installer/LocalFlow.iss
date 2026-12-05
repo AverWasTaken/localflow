@@ -1,6 +1,6 @@
 ; LocalFlow setup program (Inno Setup 6.7 or newer). Build with installer\build.ps1, which passes /DAppVersion=x.y.z.
 ; The setup is small: it copies the LocalFlow source and then runs install.ps1, which downloads Python,
-; the Python packages, llama.cpp and the models into the install folder.
+; Python packages, the Voz runtime, llama.cpp and the optional cleanup model into the install folder.
 ; Extra setup switches (besides the standard /SILENT, /VERYSILENT, /DIR=...):
 ;   /SKIPMODEL  don't download the AI cleanup model
 ;   /NOTASK     don't register the "LocalFlow" startup task (no admin prompt)
@@ -63,7 +63,7 @@ UsePreviousTasks=yes
 RedirectionGuard=no
 
 [Messages]
-WelcomeLabel2=This will install [name/ver] on your computer.%n%nAfter copying its files, setup downloads Python, the Python packages, llama.cpp and the AI models (about 3.9 GB in total, or about 2.5 GB without the AI cleanup model, which LocalFlow then downloads when it first starts; with an NVIDIA GPU about 10 GB more for the voice that reads answers aloud). Keep the computer online until it finishes. A PowerShell window shows the progress.%n%nWindows asks for admin permission once, to add the startup task that lets LocalFlow type into apps running as administrator.
+WelcomeLabel2=This will install [name/ver] on your computer.%n%nAfter copying its files, setup downloads Python, the Python packages, the Voz runtime and llama.cpp (about 1.1 GB). The optional AI cleanup model adds about 1.4 GB, and the voice that reads answers aloud adds about 10 GB on supported NVIDIA GPUs. LocalFlow downloads the Voz speech model (about 0.4 GB) when it first starts. Keep the computer online until it finishes. A PowerShell window shows the progress.%n%nWindows asks for admin permission once, to add the startup task that lets LocalFlow type into apps running as administrator.
 
 [Tasks]
 Name: "downloadmodel"; Description: "Download the AI cleanup model now (about 1.4 GB, recommended with an NVIDIA GPU; otherwise LocalFlow downloads it when it first starts)"; GroupDescription: "Optional downloads:"
@@ -87,6 +87,10 @@ Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements-tts.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\voz\voz_server.mjs"; DestDir: "{app}\voz"; Flags: ignoreversion
+Source: "..\voz\package.json"; DestDir: "{app}\voz"; Flags: ignoreversion
+Source: "..\voz\package-lock.json"; DestDir: "{app}\voz"; Flags: ignoreversion
+Source: "..\voz\api-key.txt"; DestDir: "{app}\voz"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\LocalFlow"; Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: """{app}\scripts\launch.pyw"""; WorkingDir: "{app}"; Comment: "Local push-to-talk dictation"
@@ -103,8 +107,11 @@ Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\.venv-tts"
 Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\models"
+Type: filesandordirs; Name: "{app}\node"
+Type: filesandordirs; Name: "{app}\voz"
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\.uv-cache"
+Type: filesandordirs; Name: "{app}\.npm-cache"
 Type: filesandordirs; Name: "{app}\localflow"
 Type: filesandordirs; Name: "{app}\scripts"
 Type: files; Name: "{app}\install.log"
@@ -249,7 +256,7 @@ begin
   Log('Running install.ps1: ' + Params);
   repeat
     WizardForm.StatusLabel.Caption := 'Downloading and setting up LocalFlow (progress is in the PowerShell window)...';
-    WizardForm.FilenameLabel.Caption := 'Python, packages, llama.cpp and models. This can take a while.';
+    WizardForm.FilenameLabel.Caption := 'Python, packages, the Voz runtime, llama.cpp and optional models. This can take a while.';
     if not Exec(PowerShellExe, Params, ExpandConstant('{app}'), Show, ewWaitUntilTerminated, RC) then
       RC := -1;
     Log('install.ps1 exit code: ' + IntToStr(RC));
@@ -403,7 +410,7 @@ begin
     DeleteUserData := False;
     if not UninstallSilent then
       DeleteUserData := MsgBox('Also delete your LocalFlow settings, history, meeting transcripts and recordings ' +
-        '(' + ExpandConstant('{userappdata}\LocalFlow') + ') and the downloaded speech models?' + #13#10 + #13#10 +
+        '(' + ExpandConstant('{userappdata}\LocalFlow') + ') and the downloaded Whisper speech models?' + #13#10 + #13#10 +
         'Click No to keep them, for example if you plan to install LocalFlow again.',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
   end;

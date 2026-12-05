@@ -1,4 +1,4 @@
-# LocalFlow installer: Python + venv + deps + llama.cpp server + cleanup model + speech model + autostart task.
+# LocalFlow installer: Python + venv + deps + Voz runtime + llama.cpp server + cleanup model + autostart task.
 # The Windows setup program (LocalFlow-Setup-x.y.z.exe) runs this script; you can also run it by hand from a
 # normal PowerShell:  powershell -ExecutionPolicy Bypass -File install.ps1
 # Safe to run again: it repairs whatever is missing and skips what is already in place.
@@ -8,9 +8,10 @@
 #   -WithQwen      also download Qwen3.5-4B Q8_0 (about 4.5 GB), the previous cleanup model (pick it in the tray menu)
 #   -NoTask        don't register the "LocalFlow" startup task (no admin prompt)
 #   -SkipTts       don't install the voice that reads command-mode answers aloud (about 10 GB; NVIDIA GPU only)
+#   -VozRuntimeOnly install only Node.js and the Voz packages
 #   -PauseOnError  on failure, wait for Enter before the window closes
 # Everything is logged to install.log next to this script. Exit code 0 = success.
-param([switch]$NoStart, [switch]$SkipModel, [switch]$WithQwen, [switch]$NoTask, [switch]$SkipTts, [switch]$PauseOnError)
+param([switch]$NoStart, [switch]$SkipModel, [switch]$WithQwen, [switch]$NoTask, [switch]$SkipTts, [switch]$PauseOnError, [switch]$VozRuntimeOnly)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # the progress bar makes Invoke-WebRequest very slow in Windows PowerShell
@@ -38,10 +39,12 @@ $ModelUrl    = "https://github.com/AverWasTaken/localflow/releases/download/$Mod
 $OldModelFile = 'LFM3-1.7B-LocalFlow-r1e3-Q8_0.gguf'
 $QwenRepo = 'unsloth/Qwen3.5-4B-GGUF'     # optional (-WithQwen)
 $QwenFile = 'Qwen3.5-4B-Q8_0.gguf'
-$WhisperGpu = 'h2oai/faster-whisper-large-v3-turbo'
-$WhisperCpu = 'Systran/faster-whisper-small.en'
+$NodeVersion = 'v22.23.5'
+$NodeAsset = "node-$NodeVersion-win-x64"
+$NodeSha256 = '4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3'
 if ($env:LOCALFLOW_TEST_BAD_SHA256 -eq '1') {   # test hook: makes every checksum check fail
     $UvSha256 = '0' * 64
+    $NodeSha256 = '0' * 64
     $ModelSha256 = '0' * 64
     foreach ($k in @($LlamaAssets.Keys)) { $LlamaAssets[$k] = '0' * 64 }
 }
@@ -49,6 +52,12 @@ if ($env:LOCALFLOW_TEST_BAD_SHA256 -eq '1') {   # test hook: makes every checksu
 $log = Join-Path $root 'install.log'
 $binDir = Join-Path $root 'bin'
 $uvCache = Join-Path $root '.uv-cache'
+$npmCache = Join-Path $root '.npm-cache'
+$nodeDir = Join-Path $root 'node'
+$node = Join-Path $nodeDir 'node.exe'
+$npm = Join-Path $nodeDir 'node_modules\npm\bin\npm-cli.js'
+$vozDir = Join-Path $root 'voz'
+$vozStamp = Join-Path $vozDir 'node_modules\.localflow-lock-hash'
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Warn($m) { Write-Host "WARNING: $m" -ForegroundColor Yellow }
@@ -110,6 +119,74 @@ function Expand-Zip([string]$Zip, [string]$Dest) {
     else { Expand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force }
 }
 
+function Test-NodeVersion([string]$Exe) {
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $false }
+    try { $version = & $Exe --version 2>$null }
+    catch { return $false }
+    return $LASTEXITCODE -eq 0 -and $version -eq $NodeVersion
+}
+
+function Test-VozPackages {
+    return (Test-Path -LiteralPath $vozStamp -PathType Leaf) -and
+           [IO.File]::ReadAllText($vozStamp).Trim() -eq $vozLockHash
+}
+
+function Install-VozRuntime {
+    if ((Test-Path -LiteralPath $npm -PathType Leaf) -and (Test-NodeVersion $node)) {
+        Write-Host "Node.js $NodeVersion`: ok"
+    } else {
+        Step "Installing Node.js $NodeVersion for Voz"
+        $stage = Join-Path $root ('node.new-' + [guid]::NewGuid().ToString('N'))
+        $zip = Join-Path $stage "$NodeAsset.zip"
+        $unpacked = Join-Path $stage $NodeAsset
+        $previous = Join-Path $stage 'previous'
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        $installed = $false
+        try {
+            Get-Verified "https://nodejs.org/dist/$NodeVersion/$NodeAsset.zip" $zip $NodeSha256
+            Expand-Zip $zip $stage
+            if (-not (Test-NodeVersion (Join-Path $unpacked 'node.exe')) -or
+                -not (Test-Path -LiteralPath (Join-Path $unpacked 'node_modules\npm\bin\npm-cli.js') -PathType Leaf)) {
+                throw 'The downloaded Node.js archive is missing the expected Node.js version or npm.'
+            }
+            if (Test-Path -LiteralPath $nodeDir) {
+                Move-Item -LiteralPath $nodeDir -Destination $previous
+            }
+            try {
+                Move-Item -LiteralPath $unpacked -Destination $nodeDir
+                $installed = $true
+            } catch {
+                if (Test-Path -LiteralPath $previous) {
+                    Move-Item -LiteralPath $previous -Destination $nodeDir
+                }
+                throw
+            }
+        } finally {
+            if ($installed -or -not (Test-Path -LiteralPath $previous)) {
+                Remove-Item -LiteralPath $stage -Recurse -Force
+            }
+        }
+    }
+
+    if (Test-VozPackages) {
+        Write-Host 'Voz packages: ok'
+        return
+    }
+
+    Step 'Installing Voz packages'
+    $savedPath = $env:PATH
+    Push-Location -LiteralPath $vozDir
+    try {
+        $env:PATH = "$nodeDir;$savedPath"
+        Invoke-Logged $node @($npm, 'ci', '--omit=dev', '--no-audit', '--no-fund', '--cache', $npmCache) 'Installing Voz packages'
+        [IO.File]::WriteAllText($vozStamp, $vozLockHash)
+        Remove-Item -LiteralPath $npmCache -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        $env:PATH = $savedPath
+        Pop-Location
+    }
+}
+
 function Get-FreeGB([string]$Path) {
     try { [math]::Round((New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Path))).AvailableFreeSpace / 1GB, 1) }
     catch { return [double]::MaxValue }
@@ -160,15 +237,13 @@ function Install-LocalFlow {
             $mb = 0
             if ([int]::TryParse(($first[2] -replace '[^\d]', ''), [ref]$mb)) { $script:gpuMb = $mb }
             if ($mb -gt 0 -and $mb -lt 5500) {
-                Warn "Only $($first[2]) of VRAM detected. The speech and cleanup models use about 3.1 GB at peak on cards under 10 GB, plus what Windows and other programs use. If loading fails, set stt.model to small.en in config.json."
+                Warn "Only $($first[2]) of VRAM detected. The speech and AI cleanup models share it with Windows and other programs. If loading fails, check the speech engine status in Settings."
             }
         }
     }
     if (-not $script:hasGpu) {
         Warn 'No NVIDIA GPU / driver found (nvidia-smi is missing or failed).'
-        Write-Host '  LocalFlow will still run, on the CPU: speech-to-text drops to the small.en model (int8) and'
-        Write-Host '  the AI cleanup step is switched off in a fresh config (the cleanup model is too slow on a CPU;'
-        Write-Host '  a built-in regex cleaner handles fillers and punctuation instead). Dictation will be slower than on a GPU.'
+        Write-Host '  Voz can run on the CPU. In a fresh config, AI cleanup starts off and basic cleanup handles fillers and punctuation.'
     }
 
     $venvPy = Join-Path $root '.venv\Scripts\python.exe'
@@ -177,13 +252,12 @@ function Install-LocalFlow {
     $haveModel = (Test-Path $gguf) -or (Test-Path $oldGguf)
     $qwenGguf = Join-Path $root "models\$QwenFile"
     $llamaDir = Join-Path $binDir 'llama'
-    $hfHub = if ($env:HF_HUB_CACHE) { $env:HF_HUB_CACHE } elseif ($env:HF_HOME) { Join-Path $env:HF_HOME 'hub' } `
-             else { Join-Path $env:USERPROFILE '.cache\huggingface\hub' }
-    $whisperRepo = if ($script:hasGpu) { $WhisperGpu } else { $WhisperCpu }
-    $whisperCached = Test-Path (Join-Path $hfHub ('models--' + ($whisperRepo -replace '/', '--')))
-
-    # rough free-space need in GB (downloads + unpacked size), counting only what is still missing
+    # rough free-space need in GB (downloads + unpacked size)
     $need = 0.5
+    if (-not ((Test-Path -LiteralPath $npm -PathType Leaf) -and (Test-NodeVersion $node))) { $need += 0.2 }
+    if (-not (Test-VozPackages)) { $need += 0.5 }  # unpacked packages and npm's download cache
+    # Reserve space for the speech model LocalFlow downloads on first use.
+    $need += 0.4
     if (-not (Test-Path $venvPy)) { $need += 4 } else { $need += 1 }
     if ((Get-LlamaBuild $llamaDir) -ne $LlamaTag) { $need += 2 }
     if (-not $SkipModel -and -not $haveModel) { $need += 1.5 }
@@ -194,9 +268,7 @@ function Install-LocalFlow {
     # the voice keeps ~2.6 GB of VRAM on top of the speech + cleanup models: only on 10 GB+ cards
     $script:ttsSmallGpu = $script:hasGpu -and $script:gpuMb -gt 0 -and $script:gpuMb -lt 10000
     $needTts = if ($script:hasGpu -and -not $script:ttsSmallGpu -and -not $SkipTts -and -not $ttsReady) { 10 } else { 0 }
-    $needHf = if ($whisperCached) { 0 } elseif ($script:hasGpu) { 2 } else { 1 }
-    $rootDrive = [IO.Path]::GetPathRoot($root); $hfDrive = [IO.Path]::GetPathRoot($hfHub)
-    if ($rootDrive -ieq $hfDrive) { $need += $needHf; $needHf = 0 }
+    $rootDrive = [IO.Path]::GetPathRoot($root)
     $free = Get-FreeGB $root
     Write-Host "Free space on ${rootDrive}: $free GB (need about $need GB)"
     if ($free -lt $need) { throw "Not enough free disk space on $rootDrive ($free GB free, about $need GB needed). Free up some space and run setup again." }
@@ -207,10 +279,7 @@ function Install-LocalFlow {
             Warn "Spoken answers need about $needTts GB more ($free GB free, about $($need + $needTts) GB in total); skipping them. Free up space and run scripts\install-tts.ps1 later."
         } else { Write-Host "Spoken answers (voice for command-mode answers): about $needTts GB more" }
     }
-    if ($needHf -gt 0) {
-        $freeHf = Get-FreeGB $hfHub
-        if ($freeHf -lt $needHf) { throw "Not enough free disk space on $hfDrive for the speech model ($freeHf GB free, about $needHf GB needed)." }
-    }
+
 
     # ------------------------------------------------------------ uv (pinned, private copy)
     $uvDir = Join-Path $binDir 'uv'
@@ -291,6 +360,8 @@ function Install-LocalFlow {
     Step 'Installing Python packages (about 3 GB the first time)'
     Invoke-Logged $uv @('pip', 'install', '--python', $venvPy, '-r', (Join-Path $root 'requirements.txt')) 'Installing Python packages'
 
+    Install-VozRuntime
+
     # ------------------------------------------------------------ llama.cpp
     $have = Get-LlamaBuild $llamaDir
     if ($have -eq $LlamaTag) {
@@ -349,10 +420,6 @@ function Install-LocalFlow {
         } else { Write-Host 'Qwen3.5-4B model: ok' }
     }
 
-    if ($script:hasGpu) { Step 'Fetching the speech model (large-v3-turbo, about 1.6 GB; skipped if already cached)' }
-    else { Step 'Fetching the CPU speech model (small.en, about 0.5 GB; skipped if already cached)' }
-    Invoke-Direct $venvPy @('-c', 'import sys; from huggingface_hub import snapshot_download as s; print(s(sys.argv[1]))', $whisperRepo) 'Speech model download'
-
     # ------------------------------------------------------------ spoken answers (optional, NVIDIA only, never fatal)
     if ($SkipTts) { Write-Host "`nSkipping the voice for spoken answers (-SkipTts)." }
     elseif (-not $script:hasGpu) { Write-Host "`nNo NVIDIA GPU: command-mode answers are shown, not spoken." }
@@ -377,7 +444,7 @@ function Install-LocalFlow {
         $cfgFile = Join-Path $cfgDir 'config.json'
         if (-not (Test-Path $cfgFile)) {
             New-Item -ItemType Directory -Force $cfgDir | Out-Null
-            [IO.File]::WriteAllText($cfgFile, "{`n  `"cleanup`": {`"enabled`": false}`n}`n", (New-Object Text.UTF8Encoding($false)))
+            [IO.File]::WriteAllText($cfgFile, "{`n  `"cleanup`": {`"enabled`": false},`n  `"stt`": {`"engine`": `"voz`"}`n}`n", (New-Object Text.UTF8Encoding($false)))
             Write-Host "Wrote $cfgFile with cleanup.enabled = false (turn it back on from the tray menu if you want to try it)."
         }
     }
@@ -439,10 +506,14 @@ try { Start-Transcript -Path $log -Force | Out-Null; $transcript = $true } catch
 $exitCode = 0
 try {
     Write-Host "LocalFlow setup - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-    Install-LocalFlow
-    Write-Host "`nLocalFlow installed. Hold Ctrl+Alt to dictate. Tray icon -> Settings." -ForegroundColor Green
-    Write-Host 'First ever launch on a new GPU architecture can take ~30 s while CUDA JIT-compiles kernels (cached afterwards).'
-    Write-OtherCopyNotice
+    $vozLockHash = (Get-FileHash -LiteralPath (Join-Path $vozDir 'package-lock.json') -Algorithm SHA256).Hash
+    if ($VozRuntimeOnly) { Install-VozRuntime }
+    else {
+        Install-LocalFlow
+        Write-Host "`nLocalFlow installed. Hold Ctrl+Alt to dictate. Tray icon -> Settings." -ForegroundColor Green
+        Write-Host 'First ever launch on a new GPU architecture can take ~30 s while CUDA JIT-compiles kernels (cached afterwards).'
+        Write-OtherCopyNotice
+    }
 } catch {
     $exitCode = 1
     Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red

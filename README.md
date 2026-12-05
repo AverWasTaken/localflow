@@ -7,34 +7,40 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/AverWasTaken/localflow" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/GPU-NVIDIA%20CUDA-76B900" alt="NVIDIA CUDA">
-  <img src="https://img.shields.io/badge/runs-offline%20after%20setup-2f72e0" alt="Runs offline after setup">
+  <img src="https://img.shields.io/badge/audio%20and%20text-stay%20on%20your%20PC-2f72e0" alt="Audio and text stay on your PC">
 </p>
 
 # LocalFlow
 
 **Local push-to-talk dictation for Windows.** Hold Ctrl+Alt, talk, release: clean, punctuated text appears wherever
-your cursor is. Speech is transcribed on your own GPU with faster-whisper (large-v3-turbo), tidied up by a small local
-LLM running in llama.cpp, and pasted into the app you are using. No cloud, no account, no subscription.
+your cursor is. Speech is transcribed on your own PC with Voz (Desert Ant Labs' build of NVIDIA Parakeet TDT 0.6B v3,
+on the GPU through DirectML or on the CPU), tidied up by a small local LLM running in llama.cpp, and pasted into the
+app you are using. Whisper (faster-whisper) is still available as a second speech engine. No cloud, no account, no
+subscription.
 
 Inspired by Wispr Flow. Not affiliated.
 
 - [Download the latest release](https://github.com/AverWasTaken/localflow/releases/latest)
-- [Install](#install) · [Use](#use) · [How it works](#how-it-works) · [Custom-trained model](#custom-trained-model-coming-in-the-next-release) · [Troubleshooting](#troubleshooting) · [Contributing](CONTRIBUTING.md)
+- [Install](#install) · [Speech engines](#speech-engines-voz-and-whisper) · [Use](#use) · [How it works](#how-it-works) · [Custom-trained model](#custom-trained-model-default-since-v120) · [Troubleshooting](#troubleshooting) · [Contributing](CONTRIBUTING.md)
 
 ## Why LocalFlow
 
 - **Private by design.** Your voice and your text stay on your computer. There is no LocalFlow server to send
   them to. The one opt-in exception: if you turn on [web search for questions](#web-search-for-questions) (off by
-  default), the questions you ask in command mode are sent to the search service.
+  default), the questions you ask in command mode are sent to the search service. The Voz speech engine checks its
+  license online about once a month, without audio or text; see [Privacy](#privacy).
 - **Fast.** Long dictations are transcribed and cleaned while you are still talking, so text lands a fraction of a
   second after you let go.
 - **Writes like you would in each app.** Lowercase texting style in Discord, polished prose in Gmail, literal text in
   your code editor and terminal, all picked automatically from the window you are typing into.
-- **Free and open source.** MIT-licensed code, open-weight models, no usage limits.
+- **Free and open source.** MIT-licensed code, open-weight models, no usage limits. The Voz speech runtime that
+  setup installs is source-available under Desert Ant Labs' own license (see [License](#license)).
 
 ## Features
 
 - Push-to-talk on Ctrl+Alt (configurable), plus a hands-free lock mode and Esc to cancel.
+- Two speech engines: Voz (default; 25 European languages, runs on any DirectX 12 GPU or the CPU) and Whisper (more
+  languages). Switch in Settings > General > Speech recognition; see [Speech engines](#speech-engines-voz-and-whisper).
 - Cleanup that removes fillers (um, uh, like, you know), applies spoken self-corrections ("at 3, actually no, 4"
   becomes 4), fixes punctuation and capitalization, handles spoken punctuation ("comma", "new line"), and formats
   dictated lists. It sometimes also fixes a word the speech model misheard as a same-sounding one ("next weak"
@@ -110,10 +116,12 @@ the real-dictation result points the same way. The model's weights are covered b
 2. Run it. Windows SmartScreen may warn you because the installer isn't code-signed: click **More info**, then
    **Run anyway**.
 3. Click through the setup. After copying its files it opens a PowerShell window and downloads everything LocalFlow
-   needs: Python, the Python packages, llama.cpp and the AI models (about 3.9 GB, or about 2.5 GB if you untick the AI
-   cleanup model; LocalFlow then downloads it, about 1.4 GB, when it first starts). Windows asks for admin permission
+   needs: Python, the Python packages, the Voz runtime and llama.cpp (about 1.1 GB), plus the AI cleanup model (about
+   1.4 GB) unless you untick it (LocalFlow then downloads it when it first starts). Windows asks for admin permission
    once, to add the startup task.
-4. When it's done, LocalFlow starts in the system tray. Hold **Ctrl+Alt** and talk.
+4. When it's done, LocalFlow starts in the system tray. On its first start it downloads the Voz speech model (about
+   385 MB); the loading pill and the tray show "Downloading Voz model (first start only, about 385 MB)...". Once it has
+   loaded, hold **Ctrl+Alt** and talk.
 
 It installs into `%LOCALAPPDATA%\Programs\LocalFlow` and adds LocalFlow to the Start Menu. If something fails
 halfway (no internet, for example), the window shows the error and the full log is in `install.log` in that folder.
@@ -128,7 +136,7 @@ tray entry, then **Download and install**: it downloads the new setup, closes, i
 updates...**) or Settings > About. In `config.json`, `updates.check_interval_hours` (default 4, at least 1) sets how
 often it checks, and `updates.check_on_launch: false` turns the automatic checks and the reminders off.
 
-The first launch on a new GPU can take about 30 seconds while CUDA compiles its kernels (cached afterwards).
+The first launch on a new NVIDIA GPU can take about 30 seconds while CUDA compiles its kernels (cached afterwards).
 
 > [!NOTE]
 > The startup task runs LocalFlow with your highest rights at login (as administrator if your Windows account is an
@@ -140,16 +148,21 @@ The first launch on a new GPU can take about 30 seconds while CUDA compiles its 
 ### Requirements
 
 - Windows 10 or 11, 64-bit.
-- An NVIDIA GPU (RTX 20-series or newer) with 8 GB of VRAM or more is recommended. Both the speech and cleanup models
-  run on the GPU. Measured on one PC (RTX 5060 Ti 16 GB, each model measured on its own with peaks added up), they use
-  about 4.1 GB at peak on a card with 10 GB or more, and about 3.1 GB on a smaller card, where LocalFlow runs the
-  speech model in a memory-saving mode (see [GPU memory](#gpu-memory)). Windows and other programs need GPU memory too
-  (2.4 to 2.9 GB on the author's PC with a browser, Discord and more open). A 6 GB card should fit with a lighter
-  desktop, though no 6 GB or 8 GB card has been tested.
+- An NVIDIA GPU (RTX 20-series or newer) with 8 GB of VRAM or more is recommended for the AI cleanup model, which runs
+  on CUDA. The Voz speech engine runs on any DirectX 12 GPU through DirectML (NVIDIA, AMD or Intel) and falls back to
+  the CPU. With Whisper, both the speech and cleanup models run on the NVIDIA GPU: measured on one PC (RTX 5060 Ti
+  16 GB, each model measured on its own with peaks added up), they use about 4.1 GB at peak on a card with 10 GB or
+  more, and about 3.1 GB on a smaller card, where LocalFlow runs Whisper in a memory-saving mode (see
+  [GPU memory](#gpu-memory)). Voz's GPU memory use has not been measured. Windows and other programs need GPU memory
+  too (2.4 to 2.9 GB on the author's PC with a browser, Discord and more open). No 6 GB or 8 GB card has been tested.
 - NVIDIA driver 580 or newer (the bundled llama.cpp build uses CUDA 13). Get it from nvidia.com/drivers.
-- About 7 GB of free disk: roughly 3 GB for the Python environment, 1.4 GB for the cleanup model, 1.6 GB for the
-  speech model, 0.6 GB for llama.cpp (4.5 GB more with the optional Qwen3.5-4B model).
-- A microphone and an internet connection during setup. After that everything runs offline.
+- About 6 GB of disk once installed (setup checks for more free space, about 9 GB, while it downloads and unpacks):
+  roughly 3 GB for the Python environment, 1.4 GB for the cleanup model, 0.4 GB for the Voz
+  speech model, 0.5 GB for the Voz runtime (a portable Node.js, about 99 MB, and its packages, about 368 MB), 0.6 GB
+  for llama.cpp (4.5 GB more with the optional Qwen3.5-4B model; switching to Whisper adds 1.6 GB for large-v3-turbo
+  or 0.5 GB for small.en).
+- A microphone and an internet connection during setup and the first start (for the Voz model download). After that,
+  dictation runs on your PC; see [Privacy](#privacy) for the few network calls that remain.
 
 No NVIDIA GPU? It still runs on the CPU, slower and without the AI cleanup. See [Running without a GPU](#running-without-a-gpu).
 
@@ -163,9 +176,11 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 `install.ps1` is the same script the setup program runs. It checks your system, downloads a pinned copy of
 [uv](https://docs.astral.sh/uv/) (which fetches Python 3.12 into the `python` folder), creates `.venv`, installs the
-dependencies, downloads the llama.cpp CUDA build, the fine-tuned LFM3-1.7B cleanup model (from this repository's
-GitHub release) and the Whisper model, then registers a Task Scheduler task called `LocalFlow` and starts it.
-Downloads from GitHub are checked against pinned SHA-256 hashes. Re-running it repairs a broken install. Flags:
+dependencies, installs a pinned portable Node.js (v22.23.5, into `node`) and the Voz npm packages (`npm ci` in
+`voz`), downloads the llama.cpp CUDA build and the fine-tuned LFM3-1.7B cleanup model (from this repository's GitHub
+release), then registers a Task Scheduler task called `LocalFlow` and starts it. It does not download a speech model:
+LocalFlow downloads the Voz model into `models\voz` on its first start. Downloads from GitHub and nodejs.org are
+checked against pinned SHA-256 hashes. Re-running it repairs a broken install. Flags:
 `-SkipModel` (no cleanup model now; LocalFlow downloads it on its first start), `-WithQwen` (also download
 Qwen3.5-4B Q8_0 from Hugging Face, about 4.5 GB, as a second cleanup model to pick from the tray),
 `-NoTask` (no startup task, no admin prompt), `-NoStart` (don't launch at the end), `-SkipTts` (no voice for
@@ -188,7 +203,10 @@ attaches it to the release (`.github/workflows/release.yml`).
 
 ### GPU memory
 
-LocalFlow picks the speech model's precision from the card's total memory (`stt.compute_type`, default `"auto"`). On
+This section is about Whisper. Voz has no precision setting, and its GPU memory use has not been measured. Game mode
+and engine switches unload one engine before the other loads, so both are never in GPU memory together.
+
+LocalFlow picks Whisper's precision from the card's total memory (`stt.compute_type`, default `"auto"`). On
 an NVIDIA card with less than 10 GB (under 10,240 MiB as `nvidia-smi` reports it) it runs Whisper as `int8_float16`,
 which needs about 1 GB less GPU memory (1.2 GB instead of 2.3 GB loaded). On 5,559 LibriSpeech recordings it was as
 accurate as `float16`; on the author's RTX 5060 Ti it transcribed 12 to 20% slower. Cards with 10 GB or more keep
@@ -201,12 +219,64 @@ afterward, and it will stay there. Setting `"int8_float16"` forces the memory-sa
 
 ### Running without a GPU
 
-If `nvidia-smi` is missing the installer says so and carries on. At startup LocalFlow notices there is no CUDA
-device and loads `small.en` on the CPU (int8) instead of large-v3-turbo. The installer also writes a config with AI
-cleanup turned off, because the cleanup LLM is too slow on a CPU to be useful; the regex cleaner handles fillers and
-punctuation instead. You can switch cleanup on from the tray menu and see how it feels on your machine. If the
-llama.cpp server cannot start for any reason, dictation keeps working with the regex cleaner and the server is retried
-at most once a minute.
+If `nvidia-smi` is missing the installer says so and carries on. Voz does not need CUDA: it runs on any DirectX 12 GPU
+through DirectML, and on the CPU otherwise (about 8x realtime on the benchmark below). With Whisper, LocalFlow notices
+there is no CUDA device and loads `small.en` on the CPU (int8) instead of large-v3-turbo. The installer also writes a
+config with Voz as the engine and AI cleanup turned off, because the cleanup LLM is too slow on a CPU to be useful; the
+regex cleaner handles fillers and punctuation instead. You can switch cleanup on from the tray menu and see how it feels
+on your machine. If the llama.cpp server cannot start for any reason, dictation keeps working with the regex cleaner and
+the server is retried at most once a minute.
+
+## Speech engines: Voz and Whisper
+
+LocalFlow has two speech engines. Pick one with **Engine** in Settings > General > Speech recognition (`stt.engine`
+in config.json).
+
+- **Voz** (default since v1.8.0): Desert Ant Labs' build of NVIDIA Parakeet TDT 0.6B v3. A small Node.js helper
+  (`voz\voz_server.mjs`) runs it with the official @desert-ant-labs/voz SDK on onnxruntime-node. It runs on the GPU
+  through DirectML (any DirectX 12 GPU) and falls back to the CPU (`stt.voz_ep`: `"auto"` tries DirectML, then
+  WebGPU, then the CPU; `"dml"`, `"webgpu"` or `"cpu"` forces one). It supports 25 European languages: Bulgarian,
+  Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian,
+  Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian and Ukrainian.
+  Settings lists the most common of them; set any other with `stt.language` (its two-letter code) in config.json. The
+  model (about 385 MB) is kept in `models\voz` in the install folder.
+- **Whisper** (faster-whisper): large-v3-turbo on an NVIDIA GPU, small.en on the CPU (`stt.model` picks another).
+  It supports more languages, including `"auto"`, and uses your dictionary words as hints. The models are kept in the
+  Hugging Face cache (`%USERPROFILE%\.cache\huggingface\hub`): about 1.6 GB for large-v3-turbo, about 486 MB for
+  small.en.
+
+**Switching.** When you pick the other engine, LocalFlow downloads its model and tests it in the background while
+dictation keeps using the current engine. Then it saves the new engine in the config, swaps engines, and deletes the old
+engine's model only after the new engine works and the config is saved. If the download, the test or the load fails, the
+current engine and its model stay as they are. If only saving the config fails, the old model is kept too. The picker is
+disabled while a switch runs and shows the progress or the reason it failed. Only LocalFlow's own model folders are
+deleted: for Whisper, `models--h2oai--faster-whisper-large-v3-turbo` and `models--Systran--faster-whisper-small.en` in
+the Hugging Face cache (never a custom `stt.model` path or another model); for Voz, `models\voz`. Settings does not let
+you pick Voz while the language is one Voz does not support.
+
+**Updating from 1.7.x.** A config without an explicit engine starts on Whisper and moves to Voz automatically by the
+same rule, if its language is one Voz supports. If the download fails or the PC is offline, LocalFlow stays on Whisper,
+keeps the Whisper model, shows "Couldn't download Voz (reason). Still using Whisper. Will try again on next start." and
+tries again on the next start. If you had already chosen Whisper or Voz yourself, that choice is kept.
+
+**If Voz fails** while running, LocalFlow falls back to Whisper only if a Whisper model is already on disk. It never
+downloads Whisper as a fallback. Otherwise it shows the Voz error and starts Voz again on the next dictation.
+
+### Speech engine benchmark
+
+15 clips, about 4 minutes of audio, on an RTX 5060 Ti. The clips are synthetic Windows text-to-speech voices, not
+recordings of people talking, so treat the numbers as a relative comparison.
+
+| Engine | Total time | Speed | Word error rate |
+|---|---|---|---|
+| Whisper large-v3-turbo (GPU) | 5.1 s | 47x realtime | 5.5% |
+| Voz (GPU, DirectML) | 3.3 s | 72x realtime | 2.4% |
+| Voz (CPU only) | 29 s | 8x realtime | 2.4% |
+
+Long clips gain the most: a 95 s clip took Voz 0.7 s and Whisper 2.2 s. Short clips took about the same time with
+both (50 to 200 ms). To run it yourself, generate clips with `tests\gen_speech.ps1` and `tests\gen_bench_corpus.py`,
+then run `scripts\bench_voz.py`. Those scripts make 13 of the 15 clips (the other two, `cmd_ask_hours` and
+`cmd_uppercase`, are not generated), so your numbers will differ.
 
 ## Use
 
@@ -232,8 +302,32 @@ toggle, Game mode (auto), an **Auto style by app** toggle, a microphone picker, 
 Quit.
 
 Snippets (Settings > Snippets): say the trigger phrase, get the expansion. Dictionary (Settings > Dictionary):
-custom words are fed to Whisper as hotwords and to the LLM as preferred spellings; replacement rules fix systematic
-mishearings.
+replacement rules fix systematic mishearings, and custom words are passed to the cleanup LLM as preferred spellings.
+With Whisper, custom words are also fed to it as hotwords. Voz has no vocabulary input, so with Voz a sound-alike pass
+uses them instead (see below).
+
+### Custom dictionary with Voz
+
+Before cleanup, LocalFlow compares Voz's text with your custom words (`localflow/vocabfix.py`). A word, or a run of up
+to 3 words, whose consonant sound and spelling are close to a dictionary entry is replaced by the entry, so "CavirNets"
+becomes "Kubernetes" when Kubernetes is in your dictionary. The replacement rules run first, as before.
+
+- Only entries made of plain letters (a to z) are used, 1 to 3 words with 5 or more letters, so in practice it suits
+  English words and names; entries with accents or other scripts are skipped. Fuzzy repair needs an entry of at least
+  8 letters, so short words and names are kept when Voz hears them right but are not repaired.
+- Text that already matches an entry is never changed.
+- It runs on dictations (including streamed ones) and in command mode, not on file and meeting transcriptions.
+- A real word that sounds and is spelled close to a long dictionary entry can be replaced. Seen: "cabernets" became
+  "Kubernetes" with Kubernetes in the dictionary, and "Stephane" became "Stephanie" with Stephanie in it.
+
+Measured on the 4 benchmark clips that contain "Kubernetes": raw Voz had it right in 2 of 4 (misheard as "CavirNets"
+and "KabirNet's"). With the pass it was right in 4 of 4, with both a 1-word and a 15-word dictionary, and no other word
+changed on any of the 15 clips. The AI cleanup step alone repaired neither mishearing. With the 15-word dictionary, the
+pass made zero replacements over 8.36 million words of English text.
+
+Your words still reach the AI cleanup step as preferred spellings, but only when cleanup runs: it is off by default
+on CPU-only installs, and it is skipped for dictations under `cleanup.min_words`, in game mode and while the model
+loads.
 
 ### Microphone
 
@@ -254,7 +348,8 @@ returns.
 After a dictation is pasted, LocalFlow reads that text box once a second for 20 seconds. If you fix a word or a short
 phrase of what it just typed, and the new spelling looks or sounds like the old one ("Jon" to "John", "pie torch" to
 "PyTorch", "iphone" to "iPhone"), it remembers the fix. One fix is enough. On later dictations the most used fixes (up
-to 20) are shown to the cleanup model as a short list, and the corrected words are added to Whisper's hotwords.
+to 20) are shown to the cleanup model as a short list, and with Whisper the corrected words are added to its hotwords
+(the Voz dictionary pass uses only your dictionary's custom words).
 
 It learns only once you stop editing (the box reads the same twice in a row) or send the message right after the fix,
 and only from the words it just typed. It does not learn:
@@ -345,12 +440,13 @@ compared as "I don't know") and rejects invented greetings/sign-offs, chat-style
 
 ## Streaming transcription (long dictations)
 
-While you are still talking, a background worker watches the audio with the Silero VAD that ships with
-faster-whisper (CPU, ~0.3 ms per 100 ms of audio). When there is a natural pause (`pause_ms`, default 500 ms) after at
-least `min_segment_s` (4 s) of speech, that segment is transcribed on the GPU immediately. It never cuts mid-word: it
-only cuts in silence, and if you talk for `max_segment_s` (22 s) without a pause it cuts at the quietest point of the
-last 2.5 s. Each segment gets the tail of the previous text as Whisper's `initial_prompt` (plus your dictionary
-words). On release only the audio after the last cut is transcribed.
+While you are still talking, a background worker watches the audio with the Silero VAD that ships with faster-whisper
+(CPU, ~0.3 ms per 100 ms of audio). When there is a natural pause (`pause_ms`, default 500 ms) after at least
+`min_segment_s` (4 s) of speech, that segment is transcribed by the speech engine immediately. It never cuts mid-word:
+it only cuts in silence, and if you talk for `max_segment_s` (22 s) without a pause it cuts at the quietest point of the
+last 2.5 s. With Whisper, each segment gets the tail of the previous text as Whisper's `initial_prompt` (plus your
+dictionary words); Voz has no prompt input, and the [Voz dictionary pass](#custom-dictionary-with-voz) runs on each
+segment instead. On release only the audio after the last cut is transcribed.
 
 Cleanup is incremental too (`incremental_cleanup`): finished sentences are cleaned by the LLM in the background with
 the previous cleaned text as read-only context; at release only the last piece is cleaned. A segment that starts with
@@ -365,7 +461,8 @@ on/off switch.
 
 ### Streaming benchmark
 
-Measured on an RTX 5060 Ti with large-v3-turbo + Qwen3.5-4B. The audio is synthetic: Windows SAPI speech with
+Measured on an RTX 5060 Ti with Whisper large-v3-turbo + Qwen3.5-4B, before Voz became the default. The audio is
+synthetic: Windows SAPI speech with
 0.45-1.1 s pauses, fed in real time. These are not recordings of a human talking, so treat them as relative numbers.
 
 Release-to-text in ms (STT + cleanup, no paste), median of 2 runs (90 s clip: 2 runs single / stream_full, 1 run
@@ -391,11 +488,12 @@ Reproduce with `tests\gen_bench_corpus.py` then `tests\bench_streaming.py`.
 When a process listed in `game_mode.processes` is running (default `VALORANT-Win64-Shipping.exe`), LocalFlow unloads
 the speech model, stops the cleanup llama-server and the spoken-answers voice so the VRAM goes back to the game. About 10 s after the game
 exits (`exit_grace_s`) both are reloaded, and an overlay toast says so. If the GPU is slow to free up, the reload
-retries (5, 10, 20, 40 s) before falling back to the CPU model. Only process names are read; nothing else about other
-processes is inspected.
+retries (5, 10, 20, 40 s) before the usual fallback (Whisper: the CPU model; Voz: Whisper, only if it is on disk).
+Only process names are read; nothing else about other processes is inspected.
 
 While a game runs, `while_active` decides what dictation does: `"off"` (default) ignores the hotkey (error beep, no
-overlay), `"cpu"` keeps dictating on the CPU `small.en` model (4 threads) with regex cleanup instead of the LLM.
+overlay), `"cpu"` keeps dictating on the CPU with regex cleanup instead of the LLM: with Voz it runs Voz on the CPU
+(no Whisper download), with Whisper the `small.en` model (4 threads; downloaded the first time if it is missing).
 Tray: "Game mode (auto)" toggles `game_mode.enabled`; Settings > General > "Game mode" edits all of it. The tray icon
 turns teal while game mode is on. Config: `enabled`, `processes`, `poll_s` (3), `exit_grace_s` (10), `while_active`.
 Changing `stt.*` settings during a game is applied when the game closes.
@@ -492,13 +590,16 @@ Everything lives in `%APPDATA%\LocalFlow\`:
 - `config.json`: created with defaults on first run. Edits are picked up live (polled every 2 s) and the Settings
   window writes to it.
 - `history.db` (SQLite), `localflow.log` (rotating), `llama-server.log`, `crash.log`, `sounds/`.
+- `voz-license.json`: the Voz install ID and license (see [Privacy](#privacy)).
 
 Key settings: `hotkey` ("ctrl+alt"; any of ctrl/alt/shift/win), `handsfree_key` ("space"; "none" turns the
 hands-free lock off), `mic.match` and `mic.device` (see
 [Microphone](#microphone)), `audio.keep_open` (always-open stream + 400 ms pre-roll), `audio.mute_output_while_dictating` (default on: mutes
 the default speakers while you hold the keys and unmutes them on release; devices already muted are left alone; an
-`output_mute.json` marker in this folder makes the next start unmute them after a crash), `stt.model/language/device`,
-`stt.compute_type` (default "auto", see [GPU memory](#gpu-memory)),
+`output_mute.json` marker in this folder makes the next start unmute them after a crash),
+`stt.engine` ("voz" or "whisper", see [Speech engines](#speech-engines-voz-and-whisper)), `stt.voz_ep` ("auto"),
+`stt.language`, `stt.model/device` (Whisper),
+`stt.compute_type` (Whisper; default "auto", see [GPU memory](#gpu-memory)),
 `cleanup.enabled/min_words`, `cleanup.keep_words` (default true: puts back words the cleanup model swapped on its
 own in `neutral`, `casual` and `code` styles), `cleanup.keep_words_sound_alike` (default true: keeps swaps that sound
 the same as what was said; set to false to put them back too), `command_mode.web_search/searxng_url` (see
@@ -511,7 +612,7 @@ edit; your own values are kept.
 
 ```mermaid
 flowchart LR
-    A["Hold Ctrl+Alt<br/>mic audio, kept in memory"] --> B["faster-whisper<br/>large-v3-turbo on your GPU"]
+    A["Hold Ctrl+Alt<br/>mic audio, kept in memory"] --> B["Voz (or Whisper)<br/>speech to text on your PC"]
     B --> C["Local LLM cleanup<br/>llama.cpp on 127.0.0.1"]
     C --> D["Style pass + guards<br/>per-app style rules"]
     D --> E["Paste at your cursor"]
@@ -521,8 +622,9 @@ flowchart LR
 
 1. A low-level keyboard hook notices Ctrl+Alt and starts recording from your microphone. The window you are typing
    into is noted at that moment, which picks the writing style.
-2. faster-whisper (large-v3-turbo) turns speech into raw text on the GPU. Long dictations are transcribed in chunks
-   while you talk.
+2. The speech engine turns speech into raw text: Voz (Parakeet TDT 0.6B v3 in a Node.js helper, on the GPU through
+   DirectML or on the CPU) by default, or faster-whisper. Long dictations are transcribed in chunks while you talk.
+   With Voz, close sound-alikes of your dictionary words are repaired at this point.
 3. A small LLM served by llama.cpp on `127.0.0.1` removes fillers, applies corrections and punctuation, and formats
    the text in the chosen style. Guards reject output that drifts from what you said (answers, invented greetings),
    and a regex cleaner takes over when the LLM is off or its output is rejected. In styles that keep your wording
@@ -535,15 +637,27 @@ flowchart LR
 Speech recognition and the AI run on your machine. Dictation audio is captured into memory, transcribed locally, and
 discarded; it is not written to disk. Meeting recordings and transcripts, which you start yourself, are saved locally in
 `%APPDATA%\LocalFlow` (`recordings\` and `transcripts.db`). The cleanup LLM is a llama.cpp server bound to `127.0.0.1:8765`, started and stopped by LocalFlow. There is
-no telemetry and no account. Network traffic is limited to the update check, which only asks GitHub for the latest
-release (and downloads the new setup program when you choose to update), and one-time model and program downloads:
-llama.cpp and the LocalFlow cleanup model from GitHub; the Whisper speech models, the optional Qwen3.5-4B model
-(`-WithQwen`) and the optional voice for spoken answers from Hugging Face (setup also fetches uv, Python and the Python
-packages). They happen at install time, on the first start if setup skipped the cleanup model, when you turn AI cleanup
-on while its model is missing, when you pick a cleanup model that is not downloaded yet, when you pick a speech model
-that is not on the PC yet, and the first time LocalFlow needs its CPU speech model (`small.en`): when the GPU fails, or
-in game mode set to keep dictation on the CPU. Nothing downloads in the background on its own: an install with the older
-Q8_0 cleanup model keeps it until you choose the Q6_K file. If you turn on
+no telemetry and no LocalFlow account. Audio and text never leave your PC. Network traffic is limited to:
+
+- **The update check**, which only asks GitHub for the latest release (and downloads the new setup program when you
+  choose to update).
+- **The Voz license check.** With Voz, the Desert Ant Labs SDK checks its license with `events.desertant.com` when the
+  model loads, about once a month. It sends an install ID, an app ID (`LocalFlow`), the
+  model and SDK versions and the platform. It never sends audio or text. The install ID and license are kept in
+  `%APPDATA%\LocalFlow\voz-license.json`. Release builds include a Desert Ant API key from the publisher's account,
+  added when the setup program is built; you don't need an account. With Whisper there is no license check.
+- **One-time model and program downloads:** llama.cpp and the LocalFlow cleanup model from GitHub; Node.js from
+  nodejs.org and the Voz packages from the npm registry (at install time); the Voz speech model, the Whisper speech
+  models, the optional Qwen3.5-4B model (`-WithQwen`) and the optional voice for spoken answers from Hugging Face
+  (`huggingface.co`). Setup also fetches uv, Python and the Python packages.
+
+The downloads happen at install time; on the first start (the Voz model, and the cleanup model if setup skipped it);
+when you turn AI cleanup on while its model is missing; when you pick a cleanup model or speech engine that is not
+downloaded yet; when an update moves a Whisper install to Voz (see
+[Speech engines](#speech-engines-voz-and-whisper)); and, with Whisper as the engine, the first time LocalFlow needs its
+CPU model (`small.en`): when the GPU fails, or in game mode set to keep dictation on the CPU. A fallback from Voz to
+Whisper never downloads anything. An install with the older Q8_0 cleanup model keeps it until you choose the Q6_K
+file. If you turn on
 [web search for questions](#web-search-for-questions) (off by
 default), the questions you ask in command mode are also sent to the search service (your own SearXNG, or
 DuckDuckGo, Bing, Wikipedia and wttr.in) and the top result pages are downloaded; your dictations are never sent.
@@ -584,10 +698,19 @@ the problem, and turn it off afterwards.
   shell.
 - **First start on a new GPU/driver takes ~30 s**: CUDA compiles its kernels once and caches them
   (`CUDA_CACHE_MAXSIZE` is raised to 4 GB so the cache isn't evicted).
-- **Speech-to-text is slow (~400 ms+)**: ctranslate2 picked up an old system CUDA 12.x cuBLAS. LocalFlow preloads the
-  pip `nvidia-cublas-cu12` 12.9 by path; check the log line "preloaded ...nvidia\cublas".
-- **"GPU unavailable - using CPU"**: LocalFlow fell back to small.en int8 on the CPU. Check the log for the CUDA error,
-  and that your NVIDIA driver is current.
+- **Speech-to-text is slow with Whisper (~400 ms+)**: ctranslate2 picked up an old system CUDA 12.x cuBLAS. LocalFlow
+  preloads the pip `nvidia-cublas-cu12` 12.9 by path; check the log line "preloaded ...nvidia\cublas".
+- **"GPU unavailable - using CPU"**: LocalFlow fell back to small.en int8 on the CPU (Whisper). Check the log for the
+  CUDA error, and that your NVIDIA driver is current.
+- **"Speech engine unavailable: ..."** or Settings > General > Speech recognition says "Voz is not running": the Voz
+  helper failed to start, and no Whisper model is on disk to fall back to. LocalFlow starts Voz again on the next
+  dictation. On the first start this is usually the Voz model download (it needs `huggingface.co`); the log has the
+  reason. The same card shows whether Voz runs on the GPU (DirectML) or the CPU; set `stt.voz_ep` to `"cpu"` if
+  DirectML misbehaves on your GPU.
+- **An engine switch failed**: Settings > General > Speech recognition shows the reason, and LocalFlow keeps using the
+  current engine and its model (if only saving the config failed, the new engine runs and the old model is kept; see
+  [Speech engines](#speech-engines-voz-and-whisper)). Pick the engine again to retry. After an update from 1.7.x the
+  move to Voz is retried on each start.
 - **Wrong microphone**: the log prints the chosen device at startup (`microphone: ...`). Change your default in Windows
   Sound settings, use tray > Microphone, or set `mic.match`.
 - **Cleanup seems off**: tray > AI cleanup toggles it; `llama-server.log` shows server problems. Port 8765 must be free
@@ -617,14 +740,15 @@ the log.
 
 Installed with the setup program: Windows Settings > Apps > Installed apps > LocalFlow > Uninstall (or Start Menu >
 LocalFlow > Uninstall LocalFlow). It stops LocalFlow, removes its startup task and deletes the program, Python,
-llama.cpp and the cleanup model. It then asks whether to also delete your settings, history, meeting transcripts
-and recordings (`%APPDATA%\LocalFlow`) and the downloaded speech models.
+llama.cpp, the Voz runtime (`node` and `voz`), the cleanup model and the Voz speech model (`models\voz`). It then asks
+whether to also delete your settings, history, meeting transcripts and recordings (`%APPDATA%\LocalFlow`, which also
+holds the Voz license file) and the downloaded Whisper speech models in the Hugging Face cache.
 
 Installed from source:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File uninstall.ps1          # stop this copy and remove its startup task
-powershell -ExecutionPolicy Bypass -File uninstall.ps1 -Purge   # also delete .venv, models, bin, python and %APPDATA%\LocalFlow
+powershell -ExecutionPolicy Bypass -File uninstall.ps1 -Purge   # also delete .venv, models, bin, python, node, voz\node_modules and %APPDATA%\LocalFlow
 ```
 
 Then delete the folder. Both only touch the copy they belong to; another LocalFlow copy and its task are left alone.
@@ -632,7 +756,9 @@ Then delete the folder. Both only touch the copy they belong to; another LocalFl
 ## Project layout
 
 ```
-localflow/           package: hotkey.py (WH_KEYBOARD_LL hook), audio.py (+ devwatch.py: default mic lookup), stt.py,
+localflow/           package: hotkey.py (WH_KEYBOARD_LL hook), audio.py (+ devwatch.py: default mic lookup),
+                     stt.py (speech engines), voz.py (Voz sidecar client), engines.py (engine switching),
+                     vocabfix.py (Voz dictionary pass),
                      cleanup.py (llama-server manager + guards), styles.py (profile rules, style definitions,
                      deterministic style pass), streaming.py (VAD-driven chunked transcription + incremental
                      cleanup), textproc.py, inserter.py (clipboard/SendInput), pipeline.py, overlay.py,
@@ -646,9 +772,12 @@ localflow/           package: hotkey.py (WH_KEYBOARD_LL hook), audio.py (+ devwa
 bin/llama/           llama.cpp b12211 CUDA 13.5 build (llama-server.exe), downloaded by install.ps1
 bin/uv/              pinned uv, downloaded by install.ps1; python/ holds the Python it installs
 models/              LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf (default cleanup model), downloaded by install.ps1 or by
-                     the app on first start (localflow/modeldl.py); any other .gguf you add (e.g. Qwen3.5-4B, -WithQwen)
+                     the app on first start (localflow/modeldl.py); any other .gguf you add (e.g. Qwen3.5-4B, -WithQwen);
+                     voz/ holds the Voz speech model, downloaded by the app on first start
+voz/                 voz_server.mjs (Node.js sidecar that runs Voz), package.json + package-lock.json (npm ci)
+node/                portable Node.js, downloaded by install.ps1
 scripts/             register-task.ps1 (startup task), stop.ps1, launch.pyw (Start Menu entry), lfcommon.ps1
-                     calc_eval.py (calculator check against the running local model)
+                     calc_eval.py (calculator check against the running local model), bench_voz.py (Voz vs Whisper)
 installer/           LocalFlow.iss (Inno Setup script) and build.ps1 -> dist/LocalFlow-Setup-<version>.exe
 tests/               test_unit_*.py (offline), test_cleanup.py, test_e2e.py, bench_streaming.py, gen_bench_corpus.py,
                      test_hotkey_integration.py (drives real keys!), gen_speech.ps1, calc_questions.py
@@ -672,22 +801,34 @@ follow the [Code of Conduct](CODE_OF_CONDUCT.md), and report security problems p
 
 LocalFlow's code is released under the [MIT License](LICENSE).
 
-The AI models are not part of this repository. They are downloaded at install time (or when you pick one) and keep
-their own licenses:
+The AI models are not part of this repository. They are downloaded at install time, on the first start, or when you
+pick one, and keep their own licenses:
 
 | Model | Used for | License |
 |---|---|---|
-| [Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) ([faster-whisper conversion](https://huggingface.co/h2oai/faster-whisper-large-v3-turbo)) | speech-to-text on the GPU | MIT |
-| [Whisper small.en](https://huggingface.co/Systran/faster-whisper-small.en) | speech-to-text on the CPU fallback | MIT |
+| [Voz](https://desertant.com) by Desert Ant Labs, based on [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), converted and compressed by Desert Ant Labs | speech-to-text (default) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| [Whisper large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) ([faster-whisper conversion](https://huggingface.co/h2oai/faster-whisper-large-v3-turbo)) | speech-to-text on the GPU (Whisper engine) | MIT |
+| [Whisper small.en](https://huggingface.co/Systran/faster-whisper-small.en) | speech-to-text on the CPU (Whisper engine) | MIT |
 | [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) ([GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)) | text cleanup (optional, default before v1.2.0) | Apache 2.0 |
 | [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B), fine-tuned for LocalFlow (Q6_K file since v1.7.5, Q8_0 before) | text cleanup (default) | [LFM Open License v1.0](https://www.liquid.ai/lfm-license) |
 
-Python dependencies and llama.cpp keep their own licenses as well.
+The Voz SDK (`@desert-ant-labs/voz`), which setup installs with npm, is source-available under the Desert Ant Labs
+Source-Available License 1.2, not MIT; its package files are installed as delivered. Python dependencies, Node.js, the
+other npm packages and llama.cpp keep their own licenses as well.
+
+Speech recognition: Voz by Desert Ant Labs (https://desertant.com), based on NVIDIA Parakeet TDT 0.6B v3
+(https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). Converted and compressed by Desert Ant Labs. The same credit is in
+Settings > About.
 
 ## Acknowledgements
 
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and OpenAI's [Whisper](https://github.com/openai/whisper)
-  for speech recognition, including the Silero VAD that ships with faster-whisper.
+- [Desert Ant Labs](https://desertant.com) for Voz, and NVIDIA for
+  [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), the default speech recognition.
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) by SYSTRAN and OpenAI's
+  [Whisper](https://github.com/openai/whisper) (both MIT) for the Whisper engine, and the Silero VAD that ships with
+  faster-whisper.
+- [ONNX Runtime](https://onnxruntime.ai) and [Node.js](https://nodejs.org), which run Voz.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) for running the cleanup model locally.
 - [Qwen](https://huggingface.co/Qwen) and [Liquid AI](https://www.liquid.ai) for the open language models.
 - [uv](https://github.com/astral-sh/uv) for the Python setup, [PySide6](https://doc.qt.io/qtforpython-6/) for the UI,

@@ -23,7 +23,9 @@ Things that are in scope include:
 - The installer and the install, uninstall and startup-task scripts (`install.ps1`, `uninstall.ps1`, `scripts/`,
   `installer/`), including the elevated startup task.
 - Anything that could make LocalFlow send audio or text off your computer, or expose the local llama.cpp server
-  (`127.0.0.1:8765`) beyond your machine.
+  (`127.0.0.1:8765`) beyond your machine. This includes the Voz speech helper (`voz/voz_server.mjs`), whose only
+  network calls should be the model download from Hugging Face and the Desert Ant license check described in the
+  README's Privacy section.
 - Code paths that read `config.json`, the history database or downloaded model files.
 
 The startup task runs LocalFlow with your highest rights from files in your user folder. This is documented in the
