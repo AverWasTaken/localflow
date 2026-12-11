@@ -377,7 +377,7 @@ class RealPipe(unittest.TestCase):
 
     def test_powershell_sees_the_running_copy(self):
         """switch-copy.ps1 -Check (what setup runs) names a running copy from another folder and its version."""
-        fake = Path(tempfile.mkdtemp()) / "Other LocalFlow"
+        fake = Path(tempfile.mkdtemp()).resolve() / "Other LocalFlow"   # long form: the scripts expand 8.3 names
         fake.mkdir()
         with mock.patch.object(instance, "PROJECT_DIR", fake), mock.patch.object(instance, "__version__", "1.7.2"):
             self.start_server()
@@ -398,7 +398,7 @@ class RealPipe(unittest.TestCase):
         return r, lines
 
     def fake_copy(self, version="1.7.2"):
-        root = Path(tempfile.mkdtemp()) / "Old LocalFlow"
+        root = Path(tempfile.mkdtemp()).resolve() / "Old LocalFlow"   # long form, as PROJECT_DIR is in the app
         (root / "localflow").mkdir(parents=True)
         (root / "localflow" / "__main__.py").write_text("")
         (root / "localflow" / "__init__.py").write_text(f'__version__ = "{version}"\n')
@@ -426,7 +426,7 @@ class RealPipe(unittest.TestCase):
         self.assertIn(f"running=1.7.2|{old}", lines)
 
     def test_stop_ps1_names_the_other_copy(self):
-        fake = Path(tempfile.mkdtemp()) / "Other LocalFlow"
+        fake = Path(tempfile.mkdtemp()).resolve() / "Other LocalFlow"   # long form: the scripts expand 8.3 names
         fake.mkdir()
         here = Path(tempfile.mkdtemp())       # a folder with no LocalFlow running: nothing to stop or elevate
         with mock.patch.object(instance, "PROJECT_DIR", fake), mock.patch.object(instance, "__version__", "1.7.2"):
