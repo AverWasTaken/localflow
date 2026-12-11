@@ -595,6 +595,11 @@ class SettingsWindow(QWidget):
         self.minwords_spin.setFixedWidth(90)
         c.add_row("Minimum words", "Utterances shorter than this skip the AI and are inserted as heard.",
                   self.minwords_spin)
+        self.screenctx_sw = Switch()
+        c.add_row("Spell names as on screen", "Reads the window you dictate into and other visible windows through "
+                  "Windows accessibility so the local AI cleanup spells names as shown. No screenshot unless that "
+                  "window has no readable text. Stays on this PC; private windows, password managers and remote "
+                  "desktop are skipped.", self.screenctx_sw)
         self.stream_sw = Switch()
         row = c.add_row("Transcribe while talking", "For long dictations (7 s+), finish sentences in the background "
                         "at natural pauses so text appears sooner after you release.", self.stream_sw)
@@ -1515,6 +1520,7 @@ class SettingsWindow(QWidget):
         for g in cfg.get("game_mode.processes", []) or []:
             self._append_game(str(g))
         self.minwords_spin.setValue(int(cfg.get("cleanup.min_words", 4)))
+        self.screenctx_sw.setChecked(bool(cfg.get("cleanup.screen_context", True)))
         self._fill_models()
         self.overlay_sw.setChecked(bool(cfg.get("ui.overlay", True)))
         self.sounds_sw.setChecked(bool(cfg.get("ui.sounds", True)))
@@ -1610,7 +1616,8 @@ class SettingsWindow(QWidget):
                        "restore_clipboard": self.restore_sw.isChecked(),
                        "trailing_space": self.space_sw.isChecked(),
                        "copy_when_no_field": self.nofield_sw.isChecked()},
-            "cleanup": {"enabled": self.cleanup_sw.isChecked(), "min_words": self.minwords_spin.value()},
+            "cleanup": {"enabled": self.cleanup_sw.isChecked(), "min_words": self.minwords_spin.value(),
+                        "screen_context": self.screenctx_sw.isChecked()},
             "streaming": {"enabled": self.stream_sw.isChecked()},
             "game_mode": {"enabled": self.game_sw.isChecked(), "processes": games,
                           "while_active": self.game_mode_combo.currentData() or "off"},

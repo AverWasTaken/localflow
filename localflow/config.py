@@ -159,6 +159,23 @@ DEFAULTS: dict[str, Any] = {
         # ...except a swap that sounds the same as what was said: the model repairing a speech-to-text mishearing
         # ("next weak" -> "next week", "pie torch" -> "PyTorch"); False puts those back too
         "keep_words_sound_alike": True,
+        # screen context: when a dictation starts, read the text on screen (Windows accessibility text of the window
+        # being dictated into, then of the other visible windows) and give it to the cleanup model as spelling
+        # reference; the names / terms on it that the speech sounds like may replace what was misheard
+        # ("cooper netties" -> "Kubernetes"). In memory only, never logged or saved; skipped for private browser
+        # windows and the apps in screen_context_exclude_apps (screentext.py)
+        "screen_context": True,
+        # most characters of screen text in one cleanup request (less when a long dictation needs the room)
+        "screen_context_chars": 6000,
+        # also read the other windows that are visible on screen (not minimized, not completely covered)
+        "screen_context_other_windows": True,
+        # the dictated-into window shows no accessibility text (terminals, Spotify): read it with Windows OCR
+        # instead (the window's area of the screen, kept in memory only and dropped right after)
+        "screen_context_ocr": True,
+        # exe names (* wildcards allowed) never read for screen context: password managers and remote desktop.
+        # Its own list, not autocomplete.exclude_apps: editors and terminals are where names and terms matter most
+        "screen_context_exclude_apps": ["1password.exe", "keepass*.exe", "keepassxc.exe", "bitwarden.exe", "mstsc.exe",
+                                        "vmconnect.exe"],
         # Per-model extras, keyed by the model's file name (tray / Settings switch models live):
         # model_args: extra llama-server command-line args; model_request: extra fields for each chat request;
         # model_prompt: "full" (default: built-in few-shot examples) or "compact" (system prompt + the request only,
@@ -432,7 +449,9 @@ PERSISTED_KEYS = {"auto_style", "profiles", "process_groups", "styles", "abbrevi
 # (merged with the defaults, nothing else changes) so the new keys show up in the file and are easy to edit
 ADDED_SECTION_KEYS = {"command_mode": ("web_search", "searxng_url", "searxng_discover", "searxng_discover_hosts",
                                        "searxng_discover_port", "search_pages", "search_page_chars",
-                                       "search_timeout_s")}
+                                       "search_timeout_s"),
+                      "cleanup": ("screen_context", "screen_context_exclude_apps", "screen_context_chars",
+                                  "screen_context_other_windows", "screen_context_ocr")}
 
 
 def deep_merge(base: dict, over: dict) -> dict:

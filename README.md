@@ -45,6 +45,9 @@ Inspired by Wispr Flow. Not affiliated.
 - Custom dictionary (words and replacement rules) and snippets (say a phrase, get a block of text).
 - Learns from your fixes: correct a misheard word or name right after dictating ("Jon" to "John") and later
   dictations spell it your way. See [Learn from your edits](#learn-from-your-edits).
+- Spells names the way your screen does: "cooper netties" becomes Kubernetes when Kubernetes is on screen. Reads the
+  window you are dictating into and other visible windows, on your PC only, never stored. See
+  [Screen context](#screen-context-spell-names-as-on-screen).
 - Uses your Windows default microphone and follows it when you change it. Optional per-device override.
 - Command mode: hold Ctrl+Win and say an instruction ("make this more formal", "translate to German"). With text
   selected it rewrites the selection, otherwise it writes the answer at the cursor. Ask a question the same way
@@ -274,14 +277,54 @@ keys: `learning.enabled`, `learning.watch_s` (20), `learning.max_prompt` (20), `
 read of the text box ends the watch, so a slow app is never held up) and `learning.exclude_apps`. The fixes are stored
 in `learning.corrections` in config.json.
 
+## Screen context (spell names as on screen)
+
+When a dictation starts, LocalFlow reads the text on your screen once, through Windows accessibility (UI Automation).
+It reads the window you are dictating into first, then up to a few of the other windows you can see (not minimized and
+not completely covered by other windows).
+
+That text goes to the cleanup model on your PC as a reference for spelling names and terms. The model is not asked to
+answer it, follow it or copy it. Your dictation is cleaned up the same way as without it, except that names and terms
+that what you said sounds like come out spelled as on screen. With "Kubernetes" on screen, "cooper netties" comes out
+as Kubernetes. With "LocalFlow" on screen, "local flow" comes out as LocalFlow.
+
+It is strict on purpose. Ordinary words are never swapped for screen words: "could" stays "could" even with "Claude"
+on screen. If the model copies screen text into its result, that result is thrown away and the plain cleanup is used.
+Dictations shorter than **Minimum words** skip the AI, but a single clear match is still spelled as on screen.
+
+No screenshot is taken when an app exposes its text. Only when the window you are dictating into shows little or no
+readable text (some terminals, Spotify), or the accessibility read takes too long, is that one window's area of the
+screen read with Windows' built-in OCR, on your PC. The image is kept in memory only and dropped right away; it is
+never saved. OCR never covers the other windows. OCR needs a Windows OCR language (English is normally installed with
+Windows); without one, only the accessibility text is used. Nothing extra is downloaded.
+
+It is skipped in command mode, in game mode, when AI cleanup is off or not loaded yet, in private browser windows, and
+in the apps in `cleanup.screen_context_exclude_apps` (by default 1Password, KeePass, KeePassXC, Bitwarden, Remote
+Desktop and Hyper-V VM Connection). The same rules apply to the other visible windows, so a private window or password
+manager next to your editor is not read either. Code editors and terminals are read, since that is where names and
+technical terms matter most.
+
+The read runs in the background while you talk. If it is not done when you stop, the dictation waits at most 0.3 s and
+goes on without it. The extra text makes the AI cleanup about 0.1 to 0.2 s slower at the default size (measured: about
+40 ms more with 1500 characters, 60 ms with 3000, 120 to 210 ms with 6000).
+
+Settings > AI cleanup > **Spell names as on screen** turns it on or off. The change applies to the next dictation, with
+no restart. Config keys (in the config file):
+
+- `cleanup.screen_context` (on): the same switch.
+- `cleanup.screen_context_chars` (6000): the most screen characters sent with one dictation. Fewer are sent when a
+  long dictation needs the room.
+- `cleanup.screen_context_other_windows` (on): also read the other visible windows.
+- `cleanup.screen_context_ocr` (on): use OCR when the window you are dictating into has no readable text.
+- `cleanup.screen_context_exclude_apps`: apps that are never read.
+
 ## Styles and profiles
 
 LocalFlow looks at the window you are dictating **into** (captured the moment you start holding the hotkey, not when
 you let go) and picks a writing style from the process exe name and window title. Browsers put the active tab's
 title in the window title (`Inbox (3) - you@gmail.com - Gmail - Google Chrome`,
-`Discord | #general | Server - Google Chrome`), so tabs are matched by title regex. The detected style is shown in the
-overlay while recording (`casual · Discord`), written to the log
-(`recording started: app=chrome.exe style=professional (rule: Gmail) ...`) and stored in the history. Tray >
+`Discord | #general | Server - Google Chrome`), so tabs are matched by title regex. The detected style is written to
+the log (`recording started: app=chrome.exe style=professional (rule: Gmail) ...`) and stored in the history. Tray >
 **Auto style by app** turns the whole thing off (everything is then `neutral`).
 
 | Style | What you get | Used for (default rules) |
@@ -556,12 +599,22 @@ SearXNG on Tailscale** in Settings (`command_mode.searxng_discover`).
 after each dictation, on your machine. It keeps only the learned word pairs (`learning.corrections` in config.json);
 the text it reads is never stored or logged. Turn it off in Settings > Dictionary.
 
+[Screen context](#screen-context-spell-names-as-on-screen) (on by default) reads the text of the window you are
+dictating into and of a few other visible windows once, when a dictation starts, and gives it to the local cleanup
+model as a spelling reference. It takes no screenshot unless the window you are dictating into has no readable text;
+then only that window is read with Windows OCR, and the image is dropped right away, never saved. The text is kept in
+memory for that one dictation only. It is never written to the log, the history, the learned corrections or any file,
+never reaches command mode or web search, and never leaves your PC. The log gets only counts (characters read and sent,
+windows read, time taken); with `log.include_text` on, the matched names and terms are logged too, never the
+screen text. Private browser windows, password managers and remote desktop windows are skipped (the
+apps in `cleanup.screen_context_exclude_apps` in the config file). Turn it off in Settings > AI cleanup.
+
 Transcripts are kept in a local SQLite history (`%APPDATA%\LocalFlow\history.db`, last 5000 entries) so you can see
 and copy past dictations. Turn it off with `"history": {"enabled": false}` or clear it with **Clear all** in the Home window's history list.
 
 By default, `%APPDATA%\LocalFlow\localflow.log` records only character counts, timings, the style, app process names
 (like `notepad.exe`), and outcomes (inserted or discarded and why); it does not record dictated text, window titles,
-command instructions, answers, web search queries, learned word pairs, or transcript file names. Other log files
+command instructions, answers, web search queries, learned word pairs, screen text, or transcript file names. Other log files
 (`crash.log`, `llama-server.log`, `tts-server.log` in the same folder, and `install.log` in the install folder) carry
 no dictated text at default settings (adding `--verbose` to `cleanup.model_args` makes llama-server log its requests,
 dictated text included). Turn on **Include dictated text in log** in Settings > General (`log.include_text`, off by default)
@@ -642,13 +695,15 @@ localflow/           package: hotkey.py (WH_KEYBOARD_LL hook), audio.py (+ devwa
                      home_ui.py (stats + history), history.py (SQLite history), theme.py + palette.py (UI theme),
                      recorder.py (meeting recorder), jobs.py (background transcription jobs),
                      transcripts.py + transcripts_ui.py (transcript store and page), assistant.py (AI notes),
-                     learn.py (learns misheard-word fixes from the user's edits after a dictation)
+                     learn.py (learns misheard-word fixes from the user's edits after a dictation),
+                     screentext.py (screen context: UIA text of visible windows, OCR) + _wordlist.py (SCOWL word list)
 bin/llama/           llama.cpp b12211 CUDA 13.5 build (llama-server.exe), downloaded by install.ps1
 bin/uv/              pinned uv, downloaded by install.ps1; python/ holds the Python it installs
 models/              LFM3-1.7B-LocalFlow-r1e3-Q6_K.gguf (default cleanup model), downloaded by install.ps1 or by
                      the app on first start (localflow/modeldl.py); any other .gguf you add (e.g. Qwen3.5-4B, -WithQwen)
 scripts/             register-task.ps1 (startup task), stop.ps1, launch.pyw (Start Menu entry), lfcommon.ps1
-                     calc_eval.py (calculator check against the running local model)
+                     calc_eval.py (calculator check against the running local model),
+                     gen_wordlist.py (regenerates localflow/_wordlist.py from SCOWL)
 installer/           LocalFlow.iss (Inno Setup script) and build.ps1 -> dist/LocalFlow-Setup-<version>.exe
 tests/               test_unit_*.py (offline), test_cleanup.py, test_e2e.py, bench_streaming.py, gen_bench_corpus.py,
                      test_hotkey_integration.py (drives real keys!), gen_speech.ps1, calc_questions.py
@@ -682,7 +737,9 @@ their own licenses:
 | [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) ([GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)) | text cleanup (optional, default before v1.2.0) | Apache 2.0 |
 | [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B), fine-tuned for LocalFlow (Q6_K file since v1.7.5, Q8_0 before) | text cleanup (default) | [LFM Open License v1.0](https://www.liquid.ai/lfm-license) |
 
-Python dependencies and llama.cpp keep their own licenses as well.
+Python dependencies and llama.cpp keep their own licenses as well. The English word list in
+`localflow/_wordlist.py` comes from [SCOWL](http://wordlist.aspell.net) (copyright Kevin Atkinson and others, under a
+permissive license); its notice is in that file and in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Acknowledgements
 

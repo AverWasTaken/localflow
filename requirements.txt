@@ -12,3 +12,11 @@ nvidia-cublas-cu12
 PyAudioWPatch>=0.2.12.9
 soundfile>=0.12
 comtypes>=1.4
+# Windows OCR for screen context (localflow/screentext.py); pywinrt 4.x changed the API
+winrt-runtime==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Globalization==3.2.1
+winrt-Windows.Graphics.Imaging==3.2.1
+winrt-Windows.Media.Ocr==3.2.1
+winrt-Windows.Storage.Streams==3.2.1

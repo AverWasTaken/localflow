@@ -408,7 +408,7 @@ class OverlayAnswerCard(_OverlayBase):
 
     def test_existing_states_still_paint(self):
         ov, O = self.ov, self.O
-        for state, text in (("recording", ""), ("recording", "casual · Discord"), ("handsfree", ""),
+        for state, text in (("recording", ""), ("recording", "Command"), ("handsfree", ""),
                             ("processing", ""), ("processing", "Working…"), ("error", "Microphone not found"),
                             ("info", "Paused")):
             with self.subTest(state=state, text=text):

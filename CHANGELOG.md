@@ -2,6 +2,28 @@
 
 All notable changes to LocalFlow are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.8.0] - 2026-12-10
+
+### Added
+
+- Screen context: when a dictation starts, LocalFlow reads the text on screen once through Windows accessibility
+  (UI Automation): the window you are dictating into, then up to a few other visible windows. The local cleanup model
+  gets it as a spelling reference, so names and terms come out spelled as on screen ("cooper netties" becomes
+  Kubernetes with Kubernetes on screen). Ordinary words are never swapped, and a result that copies screen text is
+  thrown away in favor of the plain cleanup. A short dictation that skips the AI still gets a single clear match. No
+  screenshot is taken unless the window you are dictating into has little or no readable text; then that window alone
+  is read with Windows OCR, in memory, and the image is dropped right away. The screen text stays in memory for that
+  one dictation only and is never logged, stored or sent; the log gets only counts. It is skipped in command mode, game
+  mode, private browser windows, password managers and remote desktop windows (`cleanup.screen_context_exclude_apps`),
+  and when AI cleanup is off. It adds about 0.1 to 0.2 s to the AI cleanup at the default size. Switch: Settings > AI
+  cleanup > "Spell names as on screen" (`cleanup.screen_context`, on by default). Config file:
+  `cleanup.screen_context_chars` (6000), `cleanup.screen_context_other_windows` (on), `cleanup.screen_context_ocr` (on).
+
+### Changed
+
+- The dictation pill is now black, with a cleaner look.
+- The recording dot and the "style · app" label are gone from the pill. Command, hands-free and status text stay.
+
 ## [1.7.12] - 2026-12-03
 
 ### Added

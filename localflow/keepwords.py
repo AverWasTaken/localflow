@@ -325,6 +325,7 @@ class _Ctx:
     settings_words: set
     sound_alike: bool = False
     protected: set = field(default_factory=set)     # spoken words the sound-alike rule never replaces (names, dictionary)
+    blocked: set = field(default_factory=set)       # words the sound-alike rule never brings in (screen names)
 
 
 def _sound_word(w: str) -> str:
@@ -373,7 +374,7 @@ def _region_ok(r_c: list[str], o_c: list[str], r_surf: list[str], o_surf: list[s
     """Counter of pool words this region uses if every output word is supported, else None."""
     take = _words_supported(r_c, o_c, r_surf, o_surf, pool, ctx)
     if (take is None and ctx.sound_alike and not any(w in ctx.protected for w in r_surf)
-            and _sounds_alike(r_surf, o_surf)):
+            and not any(_alnum(w).lower() in ctx.blocked for w in o_surf) and _sounds_alike(r_surf, o_surf)):
         return Counter()
     return take
 
@@ -525,18 +526,19 @@ def _kept_deletion(raw: str, out: str, r: _Side, o: _Side, ops: list, k: int, ra
 
 def repair(raw: str, out: str, vocab: Iterable[str] = (), abbreviations: Optional[dict] = None,
            word_map: Optional[dict] = None, settings_text: Iterable[str] = (),
-           sound_alike: bool = True) -> tuple[str, list[Revert]]:
+           sound_alike: bool = True, blocked: Iterable[str] = ()) -> tuple[str, list[Revert]]:
     """(repaired output, reverted regions). ``settings_text``: strings from the user's settings whose words count as
     asked for (replacement / snippet targets, custom style prompt, ...). ``sound_alike``: keep a swap that sounds
-    the same as the spoken words (a repaired mishearing, see _sounds_alike)."""
+    the same as the spoken words (a repaired mishearing, see _sounds_alike). ``blocked``: words a sound-alike swap
+    may not bring in (names the model saw on screen but the screen matcher did not accept: "could" -> "Claude")."""
     try:
-        return _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike)
+        return _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike, blocked)
     except Exception:
         log.exception("keep_words repair failed - output left unchanged")
         return out, []
 
 
-def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike=True):
+def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike=True, blocked=()):
     if not raw or not out:
         return out, []
     abbr_rev = {}
@@ -563,7 +565,8 @@ def _repair(raw, out, vocab, abbreviations, word_map, settings_text, sound_alike
     names = {t[0].lower() for t in r.toks if t[0][:1].isupper()
              and (not _sentence_start(raw, t[1]) or _HONORIFIC_RE.search(raw[:t[1]]))}
     protected = vocab_words | settings_words | {k.replace("’", "").replace("'", "") for k in keep_case | names}
-    ctx = _Ctx({}, vocab_words, settings_words, bool(sound_alike), protected - {"i"})
+    ctx = _Ctx({}, vocab_words, settings_words, bool(sound_alike), protected - {"i"},
+               {_alnum(str(w)).lower() for w in blocked or ()} - vocab_words)
 
     rw = [c[0] for c in r.canon]
     ow = [c[0] for c in o.canon]

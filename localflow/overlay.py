@@ -15,7 +15,7 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath,
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QPainter, QPainterPath,
                            QPen, QPolygonF, QTextLayout, QTextOption)
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -60,8 +60,9 @@ REST_Y = CANVAS_H - MARGIN - PILL_H     # pill top (canvas coords) when not lift
 N_BARS = 24
 SCROLL_PERIOD = 0.045    # seconds per bar step
 
-WIDTHS = {"recording": 150.0, "handsfree": 178.0, "processing": 86.0}
-LABEL_MAX_W = 150.0      # style label inside the recording pill ("casual · Discord")
+WIDTHS = {"recording": 138.0, "handsfree": 178.0, "processing": 86.0}
+WAVE_PAD = 20.0          # recording pill: equal room left and right of the 98 px wave
+LABEL_MAX_W = 150.0      # status label inside the pill ("Command", "Model loading…", "Working…")
 ERROR_SECS = 2.5
 INFO_SECS = 1.8
 UPDATE_SECS = 5.0        # "update" pill (clickable) hides after this...
@@ -85,14 +86,16 @@ _WS_EX_NOACTIVATE = 0x08000000
 _HWND_TOPMOST = -1
 _SWP_NOSIZE, _SWP_NOMOVE, _SWP_NOZORDER, _SWP_NOACTIVATE, _SWP_FRAMECHANGED = 0x1, 0x2, 0x4, 0x10, 0x20
 
-# colours follow palette.py (accent blue, light accent, recording red)
-from .palette import OVERLAY_ACCENT, OVERLAY_LIGHT, REC, TEXT, TEXT2  # noqa: E402
+# colours follow palette.py (accent blue, light accent)
+from .palette import DANGER, OVERLAY_ACCENT, OVERLAY_LIGHT, TEXT, TEXT2  # noqa: E402
 
 ACCENT_C = QColor(OVERLAY_ACCENT)   # hands-free wave start, info dot
 LIGHT_C = QColor(OVERLAY_LIGHT)     # hands-free wave end, processing dots
 VIOLET = ACCENT_C                  # older names
 BLUE = LIGHT_C
-REC_RED = QColor(REC)
+DANGER_C = QColor(DANGER)           # error icon + edge
+PILL_BG = QColor(0, 0, 0, 242)      # one black surface for the pill and the answer card
+EDGE = QColor(255, 255, 255, 26)    # hairline so the black still reads on a dark desktop
 
 
 def _lerp(a: float, b: float, t: float) -> float:
@@ -261,7 +264,7 @@ class Overlay(QWidget):
     # ------------------------------------------------------------------ public API
     def set_state(self, state: str, text: str = "") -> None:
         """Thread-safe. state: hidden|recording|handsfree|processing|error|info|answer|loading|update.
-        For recording/handsfree/processing, ``text`` is an optional small label shown in the pill ("casual · Discord",
+        For recording/handsfree/processing, ``text`` is an optional small label shown in the pill ("Model loading…",
         "Command", "Working…"). "loading" is a spinner + text ("Loading speech model…") that stays until another
         state replaces it. "update" shows ``text`` for UPDATE_SECS and is the only clickable state (``clicked``).
         Any state other than "answer" collapses a visible answer card."""
@@ -505,7 +508,7 @@ class Overlay(QWidget):
         return QFontMetricsF(self._label_font).horizontalAdvance(text)
 
     def _target_width(self, state: str, text: str) -> float:
-        if state in ("recording", "handsfree", "processing"):    # optional label ("casual · Discord", "Working…")
+        if state in ("recording", "handsfree", "processing"):    # optional label ("Command", "Working…")
             return WIDTHS[state] + self._label_width(text)
         if state in WIDTHS:
             return WIDTHS[state]
@@ -853,13 +856,13 @@ class Overlay(QWidget):
 
         if mode in ("recording", "handsfree"):
             lw = self._label_width(self._text)
-            if mode == "recording":
-                self._paint_rec_dot(p, rect, t)
+            if mode == "recording":     # wave centred, no icon
+                area = QRectF(rect.left() + WAVE_PAD, rect.top(), rect.width() - 2 * WAVE_PAD - lw, rect.height())
+                self._paint_wave(p, area, t, QColor(244, 244, 248), None)
             else:
                 self._paint_lock(p, rect)
-            self._paint_wave(p, QRectF(rect.left() + 36, rect.top(), rect.width() - 36 - 16 - lw, rect.height()),
-                             t, QColor(244, 244, 248) if mode == "recording" else VIOLET,
-                             None if mode == "recording" else BLUE)
+                self._paint_wave(p, QRectF(rect.left() + 36, rect.top(), rect.width() - 36 - 16 - lw, rect.height()),
+                                 t, VIOLET, BLUE)
             if lw:
                 self._paint_label(p, rect, lw)
         elif mode == "processing":
@@ -881,31 +884,30 @@ class Overlay(QWidget):
 
     def _paint_shadow(self, p: QPainter, rect: QRectF, mode: str, radius: float = PILL_H / 2) -> None:
         p.setPen(Qt.NoPen)
-        layers = 9
+        layers = 4                       # soft, short drop: lifts the pill off light windows
         for i in range(layers):
             grow = (layers - i) * 1.5
-            a = 3 + i * 0.6
-            r = rect.adjusted(-grow, -grow + 3, grow, grow + 3)
+            a = 6 + i * 4
+            r = rect.adjusted(-grow, -grow + 2, grow, grow + 2)
             p.setBrush(QColor(0, 0, 0, int(a)))
             p.drawRoundedRect(r, radius + grow, radius + grow)
 
     def _paint_pill(self, p: QPainter, rect: QRectF, mode: str) -> None:
+        # black in every state; error and hands-free are told apart by a coloured edge (and their icon)
         if mode == "error":
-            top, bot, border = QColor(84, 26, 32, 240), QColor(62, 18, 24, 240), QColor(255, 110, 110, 120)
+            border = QColor(DANGER_C)
+            border.setAlpha(150)
         elif mode == "handsfree":
-            top, bot, border = QColor(24, 31, 46, 240), QColor(17, 21, 32, 240), QColor(122, 170, 255, 95)
-        else:
-            top, bot, border = QColor(32, 33, 37, 238), QColor(22, 23, 26, 238), QColor(255, 255, 255, 36)
-        if mode == "update" and self._hover:        # clickable: the border lights up under the cursor
+            border = QColor(ACCENT_C)
+            border.setAlpha(130)
+        elif mode == "update" and self._hover:      # clickable: the border lights up under the cursor
             border = QColor(ACCENT_C)
             border.setAlpha(115)
-        g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        g.setColorAt(0, top)
-        g.setColorAt(1, bot)
-        p.setBrush(g)
+        else:
+            border = EDGE
+        p.setBrush(PILL_BG)
         p.setPen(Qt.NoPen)
         p.drawRoundedRect(rect, PILL_H / 2, PILL_H / 2)
-        # 1px border + faint top highlight
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(border, 1.0))
         p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), PILL_H / 2 - 0.5, PILL_H / 2 - 0.5)
@@ -921,15 +923,12 @@ class Overlay(QWidget):
         return QRectF((CANVAS_W - w) / 2.0, bottom - h, w, h), alpha
 
     def _paint_card(self, p: QPainter, rect: QRectF) -> None:
-        # same surface as the neutral pill: graphite gradient + hairline
-        g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        g.setColorAt(0, QColor(32, 33, 37, 238))
-        g.setColorAt(1, QColor(22, 23, 26, 238))
-        p.setBrush(g)
+        # same surface as the pill: black + hairline
+        p.setBrush(PILL_BG)
         p.setPen(Qt.NoPen)
         p.drawRoundedRect(rect, CARD_R, CARD_R)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+        p.setPen(QPen(EDGE, 1.0))
         p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), CARD_R - 0.5, CARD_R - 0.5)
 
         clip = QPainterPath()
@@ -963,19 +962,6 @@ class Overlay(QWidget):
         for i, ln in enumerate(card.lines):
             p.drawText(QPointF(x, y + afm.ascent() + i * line_h), ln)
 
-    def _paint_rec_dot(self, p: QPainter, rect: QRectF, t: float) -> None:
-        c = QPointF(rect.left() + 20, rect.center().y())
-        pulse = 0.5 + 0.5 * math.sin(t * 3.2)
-        glow = QColor(REC_RED)
-        glow.setAlpha(int(40 + 40 * pulse))
-        p.setPen(Qt.NoPen)
-        p.setBrush(glow)
-        p.drawEllipse(c, 7.5 + 1.2 * pulse, 7.5 + 1.2 * pulse)
-        p.setBrush(REC_RED)
-        p.drawEllipse(c, 4.4, 4.4)
-        p.setBrush(QColor(255, 255, 255, 90))
-        p.drawEllipse(QPointF(c.x() - 1.1, c.y() - 1.3), 1.3, 1.3)
-
     def _paint_lock(self, p: QPainter, rect: QRectF) -> None:
         cx, cy = rect.left() + 20, rect.center().y()
         col = QColor(160, 196, 255)
@@ -994,7 +980,7 @@ class Overlay(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(col)
         p.drawRoundedRect(QRectF(cx - 5.6, cy - 1.0, 11.2, 8.6), 2.2, 2.2)
-        p.setBrush(QColor(24, 31, 46))
+        p.setBrush(QColor(0, 0, 0))
         p.drawEllipse(QPointF(cx, cy + 2.6), 1.2, 1.2)
         p.drawRect(QRectF(cx - 0.55, cy + 2.8, 1.1, 2.4))
 
@@ -1045,9 +1031,9 @@ class Overlay(QWidget):
     def _paint_error(self, p: QPainter, rect: QRectF) -> None:
         c = QPointF(rect.left() + 19, rect.center().y())
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 107, 107))
+        p.setBrush(DANGER_C)
         p.drawEllipse(c, 7.2, 7.2)
-        p.setPen(QPen(QColor(62, 18, 24), 1.8, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(QColor(0, 0, 0), 1.8, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(c.x(), c.y() - 3.3), QPointF(c.x(), c.y() + 0.9))
         p.drawPoint(QPointF(c.x(), c.y() + 3.6))
         self._paint_text(p, rect, QColor(255, 226, 226))
@@ -1099,7 +1085,7 @@ class Overlay(QWidget):
         self._paint_text(p, rect, QColor(236, 236, 242))
 
     def _paint_label(self, p: QPainter, rect: QRectF, lw: float) -> None:
-        """Small muted style label at the right end of the recording pill."""
+        """Small status label at the right end of the pill ("Command", "Working…")."""
         p.setFont(self._label_font)
         p.setPen(QColor(222, 224, 232))
         box = QRectF(rect.right() - 16 - (lw - 12.0), rect.top(), lw - 12.0, rect.height())

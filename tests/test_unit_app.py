@@ -1,4 +1,4 @@
-"""Offline wiring test for LocalFlowApp: the style/window is captured when recording STARTS, shown on the overlay,
+"""Offline wiring test for LocalFlowApp: the style/window is captured when recording STARTS
 and handed to the pipeline job. Everything hardware-ish is faked (no microphone, no hook, no real window, no GPU).
 """
 import os
@@ -174,7 +174,7 @@ class AppWiring(unittest.TestCase):
         self.assertEqual(self.app._style.style, "casual")
         self.assertIsNotNone(self.app._session)                       # streaming session started
         time.sleep(0.3)
-        self.assertIn(("recording", "casual · Discord"), self.app.overlay.calls)
+        self.assertIn(("recording", ""), self.app.overlay.calls)                 # waveform only, no style label
         fg["w"] = ("outlook.exe", "Inbox - Outlook")                  # user alt-tabs while talking
         time.sleep(0.2)
         self.app._do_stop()
