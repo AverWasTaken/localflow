@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import learn, logsetup, styles, textproc
+from . import learn, logsetup, screentext, styles, textproc
 from .audioutil import normalize, peak_window_rms   # noqa: F401  (re-exported for older callers/tests)
 from .cleanup import Cleaner
 from .history import History
@@ -26,10 +26,12 @@ class Pipeline:
 
     def process(self, audio: np.ndarray, app_exe: str = "", app_title: str = "",
                 t_release: Optional[float] = None, insert: bool = True,
-                style_ctx: Optional[styles.StyleContext] = None, session=None) -> dict:
+                style_ctx: Optional[styles.StyleContext] = None, session=None, screen=None) -> dict:
         """Run one dictation. ``style_ctx`` is the style resolved when recording STARTED (falls back to resolving
         from app_exe/app_title). ``session`` is an optional streaming.StreamSession that has been transcribing
-        while the user spoke; when it already finalized segments only the tail is transcribed here."""
+        while the user spoke; when it already finalized segments only the tail is transcribed here. ``screen`` is this
+        dictation's screentext.Grab (cleanup.screen_context): the screen text goes into the cleanup request as spelling
+        reference, and the screen terms the transcript matches may replace what was misheard."""
         t_release = t_release or time.perf_counter()
         cfg = self.cfg
         sctx = style_ctx or styles.resolve(app_exe, app_title, cfg)
@@ -54,6 +56,8 @@ class Pipeline:
         abbr = cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS)
 
         streamed = None
+        terms: list[str] = []
+        sent = 0                    # screen text characters the cleanup request carried
         if session is not None:
             if session.n_segments > 0 and not session.failed:
                 try:
@@ -70,6 +74,8 @@ class Pipeline:
                      wait_ms=streamed.wait_ms, cleanup_bg_ms=streamed.cleanup_bg_ms, llm=streamed.llm,
                      reason=streamed.reason, merged=streamed.merged, units=streamed.units)
             raw = streamed.raw
+            terms = list(getattr(streamed, "screen_terms", []) or [])
+            sent = int(getattr(streamed, "screen_chars", 0) or 0)
             r["raw"] = raw
             if not raw:
                 r.update(status="discard", reason="empty transcript")
@@ -90,7 +96,14 @@ class Pipeline:
             if whole is not None:
                 text, info = whole, {"llm": False, "ms": 0, "reason": "snippet"}
             else:
-                text, info = self.cleaner.clean(raw_fixed, sctx.style, words)
+                vocab, terms, direct, block = self._screen_vocab(raw_fixed, words, screen, sctx.style)
+                sent = len(block)
+                if direct is not None:      # a short dictation whose one misheard name is on screen
+                    text, info = direct
+                elif block or terms:
+                    text, info = self.cleaner.clean(raw_fixed, sctx.style, vocab, screen=block, screen_terms=terms)
+                else:
+                    text, info = self.cleaner.clean(raw_fixed, sctx.style, vocab)
                 text = textproc.apply_snippets_inline(text, snippets)
                 text = textproc.apply_replacements(text, dic.get("replacements", {}))
             r["cleanup_ms"], r["llm"], r["reason"] = info["ms"], info["llm"], info["reason"]
@@ -142,7 +155,61 @@ class Pipeline:
                  f" | {r['segments']} segments, stt total {r.get('stt_total_ms', r['stt_ms'])} ms" if streamed else "",
                  app_exe, len(text))
         logsetup.text("dictation text: %r -> %r", r["raw"][:300], text[:300])
+        if screen is not None:      # counts only: screen text and terms never go to the log unless log.include_text
+            try:                    # the read the request used: (source, chars, ms, windows)
+                used = getattr(screen, "used", None) or \
+                    ("not used" if screen.ready() else "not ready", 0, 0, 0)
+            except Exception:
+                used = ("failed", 0, 0, 0)
+            log.info("screen context: %s, read %d chars from %d window(s) in %d ms, sent %d chars, %d term(s) matched",
+                     used[0], used[1], used[3], used[2], sent, len(terms))
+            if terms:
+                logsetup.text("screen context terms: %r", terms)
         return r
+
+    def _screen_vocab(self, raw: str, words: list[str], screen,
+                      style: str = "neutral") -> tuple[list[str], list[str], Optional[tuple], str]:
+        """(vocabulary for the cleanup call, matched screen terms, direct result or None, screen text for the
+        request). The vocabulary is ``words`` itself, or a NEW list with learned words and the matched terms. Under cleanup.min_words words the cleanup model is skipped as always; a single
+        strong match (same sound) still gets its stretch spelled as on screen (_short_fix). Never raises."""
+        if screen is None:
+            return words, [], None, ""
+        try:
+            cfg = self.cfg
+            short = len(raw.split()) < int(cfg.get("cleanup.min_words", 4))
+            if not short and not screen.done():
+                # the read is still running: give it a moment, then go without it (a short dictation never waits)
+                screen.wait(screentext.WAIT_SINGLE_S)
+            learned = learn.learned_words(cfg)
+            matches = screen.matches(raw, list(words) + learned)
+            terms = [m.term for m in matches]
+            if short:
+                if not matches:
+                    return words, [], None, ""
+                direct = self._short_fix(raw, matches, words, learned, style)
+                return words, ([direct[2]] if direct else []), (direct[:2] if direct else None), ""
+            room = self.cleaner.screen_room(raw) if hasattr(self.cleaner, "screen_room") else 0
+            block = screen.prompt_text(terms, room)
+            # the matched terms also go on the [vocabulary] line: the model made more of the fixes with them there
+            # (real-model check, 2026-12-11: 8 of 9 misheard names fixed, against 3 of 7 with the screen text alone)
+            vocab = screentext.vocab_with(words, learned, terms) if terms else words
+            return vocab, terms, None, block
+        except Exception:
+            log.exception("screen context failed - cleanup without it")
+            return words, [], None, ""
+
+    def _short_fix(self, raw: str, matches: list, words: list[str], learned: list[str], style: str):
+        """A short dictation with exactly one strong screen match: the matched stretch spelled as on screen, then the
+        usual short-dictation path (no cleanup model: on 1-3 word inputs it sometimes mangled the name in testing).
+        (text, info, term) or None when there is nothing to replace."""
+        if not self.cfg.get("cleanup.enabled", True):
+            return None
+        fixed = screentext.replace_strong(raw, matches)
+        if fixed == raw:
+            return None
+        term = next(m.term for m in matches if m.exact)
+        text, info = self.cleaner.clean(fixed, style, screentext.vocab_with(words, learned, [term]))
+        return text, info, term
 
     @staticmethod
     def _drop_session(session) -> None:

@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 import requests
 
@@ -355,12 +355,22 @@ def style_header(sd: dict, rules: bool = True) -> str:
     return h
 
 
+_SCREEN_BRACKETS = str.maketrans({"[": "(", "]": ")", "<": "(", ">": ")", "\n": " ", "\r": " "})
+
+
+def screen_line(text: str) -> str:
+    """Screen text made safe for the one-line "[screen text: ...]" header: no brackets or angle tags (so it cannot
+    end the line or look like <transcript> / [style] structure), no line breaks. screentext.prompt_text already does
+    this; repeated here so nothing else can reach the prompt raw."""
+    return " ".join(str(text or "").translate(_SCREEN_BRACKETS).split())
+
+
 def wrap(text: str, header: str) -> str:
     return f"{header or ''}<transcript>{text}</transcript>"
 
 
 def build_messages(raw: str, sd: dict, vocab: list[str], context: str = "", mode: str = "full",
-                   corrections: Optional[list[tuple[str, str]]] = None) -> list[dict]:
+                   corrections: Optional[list[tuple[str, str]]] = None, screen: str = "") -> list[dict]:
     """Chat messages for cleaning ``raw`` in style ``sd`` (a styles.get_style() dict).
 
     mode "full": system prompt + built-in few-shot pairs (+ the [previous text] example when ``context`` is set)
@@ -370,9 +380,15 @@ def build_messages(raw: str, sd: dict, vocab: list[str], context: str = "", mode
 
     ``corrections``: (from, to) pairs learned from the user's edits (learn.py). Full mode adds CORRECTIONS_RULE and a
     "[corrections: a -> b; ...]" line; compact mode (no rule for it in training) only adds the right-hand words to
-    the [vocabulary] line, after the user's own words."""
+    the [vocabulary] line, after the user's own words.
+
+    ``screen``: screen context text (already cleaned and cut to size, screentext.Grab.prompt_text) for a
+    "[screen text: ...]" line, the last line before the transcript. No rule is added for it: on the fine-tuned model
+    a rule changed nothing, and the line placed before [style] made outputs worse (lowercased starts, lost commas).
+    With no screen text the messages are exactly as before."""
     compact = mode == "compact"
     corrections = [(str(f), str(t)) for f, t in corrections or []]
+    screen = screen_line(screen)
     msgs = [{"role": "system", "content": SYSTEM_PROMPT + (CORRECTIONS_RULE if corrections and not compact else "")}]
     if not compact:
         for u, a in FEWSHOT:
@@ -402,8 +418,60 @@ def build_messages(raw: str, sd: dict, vocab: list[str], context: str = "", mode
         header += f"[vocabulary: {', '.join(vocab[:40])}]\n"
     if corrections and not compact:
         header += f"[corrections: {'; '.join(f'{f} -> {t}' for f, t in corrections)}]\n"
+    if screen:
+        header += f"[screen text: {screen}]\n"
     msgs.append({"role": "user", "content": wrap(raw, header)})
     return msgs
+
+
+SCREEN_RESERVED_TOKENS = 2600   # screen_room: system prompt + rules + style header / custom examples + chat template
+SCREEN_CHARS_PER_TOKEN = 3      # screen text (names, UI labels, symbols) runs about 3-4 characters per token
+
+
+def fit_screen(text: str, limit: int, tokens: Optional[int] = None) -> str:
+    """``text`` (screen lines joined by " | ") cut at a line boundary to ``limit`` characters and, when ``tokens`` is
+    given, to about that many tokens: SCREEN_CHARS_PER_TOKEN ASCII characters per token, but one per other
+    character (Chinese, Japanese, emoji run about one character per token)."""
+    text = str(text or "")
+    if tokens is not None:
+        cost = 0.0
+        for i, ch in enumerate(text):
+            cost += 1.0 / SCREEN_CHARS_PER_TOKEN if ord(ch) < 128 else 1.0
+            if cost > tokens:
+                limit = min(limit, i)
+                break
+    if len(text) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+    cut = text.rfind(" | ", 0, limit + 3)       # a separator starting at or before ``limit``
+    return text[:cut] if cut > 0 else ""
+
+
+_SCREEN_NAME_RE = re.compile(r"\b[A-Z][A-Za-z]*[a-z][A-Za-z]*\b|\b[A-Z]{3,}\b")
+
+
+def _screen_names(screen: str) -> set:
+    """Capitalised words of the screen text that are no ordinary English word ("Claude", "GitHub", "NASA"),
+    lowercase. Ordinary words ("Week", "Thanks") stay out: a sound-alike repair to them is not the screen's doing."""
+    from .screentext import is_dictionary_word
+    return {w for w in {m.group(0).lower() for m in _SCREEN_NAME_RE.finditer(screen or "")}
+            if not is_dictionary_word(w)}
+
+
+def _copied_from_screen(raw: str, out: str, screen: str, n: int = 4) -> bool:
+    """True when the output holds a run of ``n`` words that is on the screen and mostly NOT in the transcript: the
+    model copied screen text instead of only borrowing a spelling (a fixed name is 1-3 words)."""
+    said = set(textproc.norm_words(raw))
+    ow = textproc.norm_words(out)
+    if len(ow) < n:
+        return False
+    scr = " " + " ".join(textproc.norm_words(screen)) + " "
+    for i in range(len(ow) - n + 1):
+        gram = ow[i:i + n]
+        if sum(w not in said for w in gram) >= n - 1 and " " + " ".join(gram) + " " in scr:
+            return True
+    return False
 
 
 _REPLY_STARTS = ("sure", "certainly", "of course", "here's", "here is", "i'm sorry", "i am sorry", "sorry,",
@@ -946,15 +1014,36 @@ class Cleaner:
     _style_header = staticmethod(style_header)
     _wrap = staticmethod(wrap)
 
-    def _messages(self, raw: str, sd: dict, vocab: list[str], context: str = "") -> list[dict]:
+    def _messages(self, raw: str, sd: dict, vocab: list[str], context: str = "", screen: str = "") -> list[dict]:
         return build_messages(raw, sd, vocab, context, mode=self._prompt_mode(),
-                              corrections=learn.prompt_pairs(self.cfg))
+                              corrections=learn.prompt_pairs(self.cfg), screen=screen)
 
-    def cleanup_request(self, raw: str, sd: dict, vocab: list[str], context: str = "") -> tuple[dict, float]:
-        """(chat completion body, timeout in seconds) for cleaning ``raw``; what _llm() sends."""
+    def screen_room(self, raw: str, context: str = "") -> int:
+        """Most screen-text characters a cleanup request for ``raw`` (after ``context``) can carry so that system
+        prompt + screen text + transcript + the longest allowed answer fit the server's context (cleanup.ctx per slot),
+        capped by cleanup.screen_context_chars."""
+        try:
+            want = int(self.cfg.get("cleanup.screen_context_chars", 6000) or 0)
+            ctx = int(self.cfg.get("cleanup.ctx", 8192) or 8192)
+        except (TypeError, ValueError):
+            return 0
         n_in = max(8, len(raw) // 3)
+        spare = ctx - SCREEN_RESERVED_TOKENS - n_in - int(n_in * 1.8 + 40) - len(context or "") // 3
+        if self.reasoning_budget() > 0:
+            spare -= thinking_tokens(self.reasoning_budget())
+        return max(0, min(want, spare * SCREEN_CHARS_PER_TOKEN))
+
+    def cleanup_request(self, raw: str, sd: dict, vocab: list[str], context: str = "",
+                        screen: str = "") -> tuple[dict, float]:
+        """(chat completion body, timeout in seconds) for cleaning ``raw``; what _llm() sends. ``screen``: screen
+        context text, cut here to what fits (screen_room) as a last guard."""
+        n_in = max(8, len(raw) // 3)
+        if screen:
+            room = self.screen_room(raw, context)
+            screen = fit_screen(screen, room, room // SCREEN_CHARS_PER_TOKEN)
         body = {
-            "messages": self._messages(raw, sd, vocab, context),
+            "messages": self._messages(raw, sd, vocab, context, screen) if screen else
+            self._messages(raw, sd, vocab, context),
             "temperature": 0.0, "top_k": 1, "max_tokens": int(n_in * 1.8 + 40),
             "cache_prompt": True, "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -975,8 +1064,10 @@ class Cleaner:
                 del body["stop"]
         return body, timeout
 
-    def _llm(self, raw: str, sd: dict, vocab: list[str], context: str = "", warm: bool = False) -> str:
-        body, timeout = self.cleanup_request(raw, sd, vocab, context)
+    def _llm(self, raw: str, sd: dict, vocab: list[str], context: str = "", warm: bool = False,
+             screen: str = "") -> str:
+        body, timeout = self.cleanup_request(raw, sd, vocab, context, screen) if screen else \
+            self.cleanup_request(raw, sd, vocab, context)
         if warm and _thinking(body):
             body["max_tokens"] = 1      # warm-up only primes the prompt cache; don't spend the thinking budget
         r = self.http.post(self.server.base_url + "/v1/chat/completions", json=body, timeout=timeout)
@@ -989,11 +1080,12 @@ class Cleaner:
             log.warning("LLM output hit max_tokens (%s) - probably cut off", body.get("max_tokens"))
         return strip_think(msg.get("content") or "").strip()
 
-    def _sane(self, raw: str, out: str, sd: Optional[dict] = None) -> str:
+    def _sane(self, raw: str, out: str, sd: Optional[dict] = None, screen: str = "") -> str:
         """Return '' if OK, else the reason the LLM output was rejected.
 
         Style-aware: casual abbreviations are expanded back (idk -> i don't know) and apostrophes ignored before
-        comparing, so legitimate shortening is not flagged as drift."""
+        comparing, so legitimate shortening is not flagged as drift. ``screen``: the screen text the request carried;
+        an output that copies a stretch of it the speaker did not say is rejected."""
         if not out:
             return "empty output"
         cmp_out = out
@@ -1004,8 +1096,11 @@ class Cleaner:
         if (low.startswith(_REPLY_STARTS) and not rl.startswith(_REPLY_STARTS[:12])
                 and not _reply_start_spoken(raw, low)):
             return "looks like a chat reply"
-        if "<transcript" in low or "</transcript" in low or "[style" in low or "[previous text" in low:
+        if ("<transcript" in low or "</transcript" in low or "[style" in low or "[previous text" in low
+                or "[screen text" in low):
             return "leaked tags"
+        if screen and _copied_from_screen(raw, out, screen):
+            return "copied screen text"
         ratio = float(self.cfg.get("cleanup.max_len_ratio", 1.6))
         if len(cmp_out) > max(len(raw) * ratio, len(raw) + 25):
             return f"output too long ({len(cmp_out)} vs {len(raw)})"
@@ -1062,9 +1157,11 @@ class Cleaner:
             out += [str(ex[1]) for ex in sd.get("examples", []) or [] if isinstance(ex, (list, tuple)) and len(ex) > 1]
         return out
 
-    def _keep_words(self, raw: str, out: str, sd: dict, vocab: list[str]) -> tuple[str, str]:
+    def _keep_words(self, raw: str, out: str, sd: dict, vocab: list[str], screen: str = "") -> tuple[str, str]:
         """keepwords.repair() for the styles that keep the speaker's wording (cleanup.keep_words). Returns
-        (text, guard failure reason or ""); never raises."""
+        (text, guard failure reason or ""); never raises. ``screen``: the screen text the request carried; its
+        names (capitalised words) may not come in through the sound-alike rule ("could" -> "Claude"): only the
+        matched screen terms in ``vocab`` may replace spoken words."""
         try:
             if not self.cfg.get("cleanup.keep_words", True) or sd.get("name") not in keepwords.STYLES:
                 return out, ""
@@ -1073,7 +1170,8 @@ class Cleaner:
                 raw, out, list(vocab) + learn.learned_words(self.cfg),
                 self.cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS) or {},
                 sd.get("word_map") or {}, self._settings_text(sd),
-                sound_alike=bool(self.cfg.get("cleanup.keep_words_sound_alike", True)))
+                sound_alike=bool(self.cfg.get("cleanup.keep_words_sound_alike", True)),
+                blocked=_screen_names(screen) if screen else ())
             if not reverts or fixed == out:
                 return out, ""
             log.info("keep_words: put back %d spoken word swap(s)", len(reverts))
@@ -1101,13 +1199,19 @@ class Cleaner:
             return out
 
     def clean(self, raw: str, style: str = "neutral", vocab: Optional[list[str]] = None, context: str = "",
-              final: bool = True) -> tuple[str, dict]:
+              final: bool = True, screen: str = "", screen_terms: Iterable[str] = ()) -> tuple[str, dict]:
         """Returns (cleaned_text, info). Never raises.
 
         ``style`` is a style name (see styles.py). ``context`` is previously written text shown to the model as
         read-only continuity (used when a long dictation is cleaned in pieces). ``final=False`` skips the
-        deterministic style post-pass so the caller can run it once on the joined text."""
+        deterministic style post-pass so the caller can run it once on the joined text.
+
+        ``screen``: screen context text for the "[screen text: ...]" line (screentext.Grab.prompt_text).
+        ``screen_terms``: the screen names / terms the transcript was matched to (screentext.find_matches): the
+        only screen words the keep_words guard lets the model put in place of spoken words, and they keep their
+        screen casing in the style pass. Every other word the model takes from the screen is put back."""
         vocab = vocab or []
+        allowed = list(vocab) + [t for t in screen_terms or () if t not in vocab]
         sd = styles.get_style(self.cfg, style)
         abbr = self.cfg.get("abbreviations", styles.DEFAULT_ABBREVIATIONS)
         info = {"llm": False, "ms": 0, "reason": "", "style": sd["name"]}
@@ -1128,29 +1232,51 @@ class Cleaner:
                     self.server.ready = False
                     self.server.start()
             else:
-                out = self._llm(raw, sd, vocab, context)
-                why = self._sane(raw, out, sd)
+                out = self._with_screen(raw, sd, vocab, context, screen) if screen else None
+                if out is None:
+                    screen = ""         # no screen text in the answer used: nothing to check against
+                    out = self._llm(raw, sd, vocab, context)
+                why = self._sane(raw, out, sd, screen) if screen else self._sane(raw, out, sd)
                 if why:
                     log.warning("LLM output rejected (%s): %d -> %d chars", why, len(raw), len(out))
                     logsetup.text("LLM output rejected: %r -> %r", raw[:80], out[:80])
                     info["reason"] = "guard: " + why
                 else:
-                    out, why = self._keep_words(raw, out, sd, vocab)
+                    out, why = self._keep_words(raw, out, sd, allowed, screen) if screen else \
+                        self._keep_words(raw, out, sd, allowed)
                     if why:
                         info["reason"] = "guard: " + why
                     else:
                         out = self._tidy_output(raw, out, sd)
                         info["llm"] = True
                         info["ms"] = int((time.perf_counter() - t0) * 1000)
-                        return (textproc.apply_style(out, sd, abbr, vocab) if final else out), info
+                        return (textproc.apply_style(out, sd, abbr, allowed) if final else out), info
         except Exception as e:
             log.warning("LLM cleanup error: %s: %s", type(e).__name__, e)
             info["reason"] = f"error: {type(e).__name__}"
             if isinstance(e, requests.ConnectionError) and not self.server.suspended:
                 self._recover(proc)
-        text = textproc.regex_clean(raw, sd, abbr, vocab, post=final)
+        text = textproc.regex_clean(raw, sd, abbr, allowed, post=final)
         info["ms"] = int((time.perf_counter() - t0) * 1000)
         return text, info
+
+    def _with_screen(self, raw: str, sd: dict, vocab: list[str], context: str, screen: str) -> Optional[str]:
+        """The model's answer for a request carrying screen text, or None when that request failed (an HTTP error,
+        e.g. a screen block the server would not take) or its answer copied / leaked the screen text: the caller then
+        asks once more without it, so the dictation keeps its cleanup. A dead server and a timeout are raised as
+        usual (asking again would only wait again)."""
+        try:
+            out = self._llm(raw, sd, vocab, context, screen=screen)
+        except (requests.ConnectionError, requests.Timeout):
+            raise
+        except Exception as e:
+            log.warning("LLM cleanup with screen text failed (%s) - asking again without it", type(e).__name__)
+            return None
+        why = self._sane(raw, out, sd, screen)
+        if why in ("copied screen text", "leaked tags"):
+            log.warning("LLM output with screen text rejected (%s) - asking again without it", why)
+            return None
+        return out
 
     # --- command mode
     def _command_stops(self) -> list[str]:

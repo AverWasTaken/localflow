@@ -26,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import learn, logsetup, styles, textproc
+from . import learn, logsetup, screentext, styles, textproc
 from .audioutil import normalize, peak_window_rms
 
 log = logging.getLogger(__name__)
@@ -188,6 +188,8 @@ class StreamResult:
     units: int = 0
     merged: int = 0                # correction-cue merges
     segments: list = field(default_factory=list)
+    screen_terms: list = field(default_factory=list)   # screen context terms the cleanup calls got (never logged)
+    screen_chars: int = 0          # screen text characters the cleanup requests carried
 
 
 # ----------------------------------------------------------------------------- session
@@ -208,6 +210,9 @@ class StreamSession:
         dic = cfg.get("dictionary", {}) or {}
         self.words = [str(w) for w in dic.get("words", []) if str(w).strip()]   # a hand-edited number must not crash
         self.hotwords = learn.hotwords(cfg, self.words)     # + words learned from the user's edits
+        self.screen = None      # this dictation's screentext.Grab (set by the app right after start), or None
+        self._screen_terms: list[str] = []      # screen terms used by any unit, for the final style pass
+        self._screen_block: Optional[str] = None    # the screen text every unit's request carries (fixed once read)
         self.repl = dic.get("replacements", {}) or {}
         self.sd = styles.get_style(cfg, ctx.style)
         self.paragraphs = bool(self.sd.get("paragraphs", False)) and self.para_pause_ms > 0
@@ -299,6 +304,7 @@ class StreamSession:
         self._wake.set()
         self._stt_q.put(None)
         self._clean_q.put(None)
+        self._screen_block = None
 
     def feed(self, x: np.ndarray) -> None:
         """Append 16 kHz mono float32 samples (any thread)."""
@@ -515,11 +521,53 @@ class StreamSession:
             u = self._units[i]
             ver, raw = u.version, u.raw
         ctx = self._context_before(i)
-        text, info = self.cleaner.clean(raw, self.sd["name"], self.words, context=ctx, final=False)
+        vocab, block, terms = self._screen_for(raw)
+        if block or terms:
+            text, info = self.cleaner.clean(raw, self.sd["name"], vocab, context=ctx, final=False, screen=block,
+                                            screen_terms=terms)
+        else:
+            text, info = self.cleaner.clean(raw, self.sd["name"], vocab, context=ctx, final=False)
         with self._ulk:
             if u.version == ver:
                 u.cleaned, u.ms, u.llm, u.reason = text, info["ms"], info["llm"], info["reason"]
         self._bg_clean_ms += info["ms"]
+
+    def _screen_for(self, raw: str) -> tuple[list[str], str, list[str]]:
+        """(vocabulary, screen text, matched screen terms) for one unit, once the screen read is ready (never waits
+        for it). The screen text is chosen once, at the first unit that finds the read ready (sized for the longest
+        unit this session sends), and every later unit carries the same text. Never raises."""
+        g = self.screen
+        if g is None or not g.ready() or g.cancelled:
+            if g is not None and g.cancelled:
+                with self._ulk:
+                    self._screen_block = None       # dictation over: drop the screen text
+            return self.words, "", []
+        try:
+            terms = g.terms(raw, self.hotwords)
+            with self._ulk:
+                block = self._screen_block
+            if block is None:
+                worst = "x" * (self.max_unit_words * 7)         # the longest unit and context this session sends
+                room = self.cleaner.screen_room(worst, "x" * self.context_chars) \
+                    if hasattr(self.cleaner, "screen_room") else 0
+                block = g.prompt_text(terms, room)
+                with self._ulk:
+                    if self._screen_block is None:
+                        self._screen_block = block
+                    block = self._screen_block
+            if terms:
+                with self._ulk:
+                    for t in terms:
+                        if t not in self._screen_terms:
+                            self._screen_terms.append(t)
+            vocab = screentext.vocab_with(self.words, self.hotwords[len(self.words):], terms) if terms else self.words
+            return vocab, block, terms
+        except Exception:
+            log.exception("screen context failed for a stream unit")
+            return self.words, "", []
+
+    def _vocab_for(self, raw: str) -> list[str]:
+        return self._screen_for(raw)[0]
 
     def _clean_loop(self) -> None:
         while True:
@@ -576,13 +624,18 @@ class StreamSession:
             units = len(self._units)
         joined = join_pieces(parts, pauses if self.paragraphs else None, self.para_pause_ms, raws=raws,
                              caps=bool(self.sd.get("capitalize", True)) and not self.sd.get("lowercase"))
-        text = textproc.apply_style(joined, self.sd, self.abbr, self.words)
+        with self._ulk:
+            used = list(self._screen_terms)
+        # the screen terms the units used keep their spelling in the final pass too (casual lowercases the rest)
+        text = textproc.apply_style(joined, self.sd, self.abbr, screentext.vocab_with(self.words, [], used))
         raw = " ".join(t for t in self._texts if t).strip()
         res = StreamResult(
             raw=raw, text=text, n_segments=self.n_segments, tail_stt_ms=self._tail_ms, stt_total_ms=self._stt_total,
             wait_ms=int((t_stt - t0) * 1000) - self._tail_ms, cleanup_ms=int((t_end - t_stt) * 1000),
             cleanup_bg_ms=self._bg_clean_ms, llm=llm, reason=", ".join(reasons), units=units, merged=self._merged,
-            segments=list(self._seg_log))
+            segments=list(self._seg_log), screen_terms=used, screen_chars=len(self._screen_block or ""))
+        with self._ulk:
+            self._screen_block = None       # the screen text is not kept past the dictation
         return res
 
     def _clean_unit_final(self, i: int) -> None:

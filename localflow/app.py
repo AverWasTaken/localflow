@@ -13,14 +13,15 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap, QBrush, QPen
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QSystemTrayIcon
 
-from . import (__version__, ask, autostart, config_notice, fieldprobe, logsetup, modeldl, pycalc, sounds, styles,
-               webanswer, winutil)
+from . import (__version__, ask, autostart, config_notice, fieldprobe, logsetup, modeldl, pycalc, screentext, sounds,
+               styles, webanswer, winutil)
+from . import autocomplete as ac_mod
 from .audio import AudioInput, default_input_name, input_device_names
 from .audioutil import normalize, peak_window_rms
 from .autocomplete import Autocomplete
 from .cleanup import (Cleaner, list_model_choices, model_display_name, reasoning_budget_for, resolve_path,
                       same_model)
-from .config import Config
+from .config import DEFAULTS as CFG_DEFAULTS, Config
 from .gamemode import GameWatcher
 from .gate import ForegroundGate
 from .history import History
@@ -238,6 +239,10 @@ class LocalFlowApp:
         self.search_finder = tailnet.ServerFinder()
         self._mode = "dictate"         # mode of the current / last recording: dictate | command
         self._target = (0, "", "")     # command mode: (hwnd, exe, title) of the window at key-down
+        # screen context (cleanup.screen_context): the reader thread starts on first use; _grab is the read of the
+        # recording in progress, handed to its job on release (like _session), so no later dictation sees it
+        self._screen: Optional[screentext.ScreenReader] = None
+        self._grab: Optional[screentext.Grab] = None
         self._cmd_stop_sent = False
         self._last_ext_hwnd = 0        # last foreground window of another app (tray "Paste last transcript")
         # game mode: one lock serializes every GPU model load/unload (boot, cfg reload, game enter/exit)
@@ -461,6 +466,7 @@ class LocalFlowApp:
             exe, title = winutil.window_info(hwnd) if hwnd else ("", "")
             self._target = (hwnd, exe, title)
             self._ctx = (exe, title)
+            self._grab = None           # commands never get screen context
             self._cmd_stop_sent = False
             self._begin_audio(skip_preroll)
             self._recording = True
@@ -476,6 +482,9 @@ class LocalFlowApp:
             self._begin_audio(skip_preroll)
             self._recording = True
             self._session = self._start_session()
+            self._grab = self._start_screen_grab()
+            if self._session is not None and self._grab is not None:
+                self._session.screen = self._grab
             if self.cfg.get("insert.copy_when_no_field", True):
                 fieldprobe.warm()       # UIA thread + the focused app's provider ready before the insert-time check
             log.info("recording started: app=%s style=%s%s", self._ctx[0] or "?", self._style.style,
@@ -507,16 +516,48 @@ class LocalFlowApp:
 
     def _drop_session(self) -> None:
         sess, self._session = self._session, None
+        grab, self._grab = self._grab, None
+        if grab is not None:
+            grab.cancel()
         if sess is not None:
             sess.cancel()
 
-    def _style_label(self) -> str:
-        return self._style.label if self.cfg.get("auto_style", True) else ""
+    def _start_screen_grab(self) -> Optional[screentext.Grab]:
+        """Queue a read of the window being dictated into, for the cleanup model (cleanup.screen_context). Only
+        queues (the controller thread must never block); None when off, when the cleanup model would not run, or for
+        a private browser window / an app in cleanup.screen_context_exclude_apps. Never raises."""
+        try:
+            cfg = self.cfg
+            if not cfg.get("cleanup.screen_context", True) or not cfg.get("cleanup.enabled", True):
+                return None
+            srv = getattr(self.cleaner, "server", None)
+            if self.game_active or srv is None or getattr(srv, "suspended", False) or not getattr(srv, "ready", False):
+                return None
+            exe, title = self._ctx
+            excluded = cfg.get("cleanup.screen_context_exclude_apps", None)
+            if excluded is None:
+                excluded = CFG_DEFAULTS["cleanup"]["screen_context_exclude_apps"]
+            if ac_mod.is_private_title(title) or ac_mod.app_excluded(exe, excluded):
+                return None
+            hwnd = foreground_hwnd()
+            if not hwnd:
+                return None
+            if self._screen is None:
+                self._screen = screentext.ScreenReader()
+
+            def skip(exe: str, title: str) -> bool:        # other windows: the same rules (runs on screen-uia)
+                return ac_mod.is_private_title(title) or ac_mod.app_excluded(exe, excluded)
+            return self._screen.grab(hwnd, ocr=bool(cfg.get("cleanup.screen_context_ocr", True)),
+                                     others=bool(cfg.get("cleanup.screen_context_other_windows", True)), skip=skip)
+        except Exception:
+            log.debug("screen context: grab not started", exc_info=True)
+            return None
 
     def _rec_label(self) -> str:
+        """Only functional text; plain dictation shows the waveform alone (the style is in the log and history)."""
         if not self.stt.ready and not self.game_active:     # the dictation waits for the model after release
             return "Model loading…"
-        return "Command" if self._mode == "command" else self._style_label()
+        return "Command" if self._mode == "command" else ""
 
     def _handsfree_label(self) -> str:
         """Locked pill: how to stop it ("Press Ctrl+Alt to stop"). The lock icon already says hands-free."""
@@ -600,9 +641,11 @@ class LocalFlowApp:
             self._jobs.put(("command", rid, audio, self._target, t_release))
             return
         session, self._session = self._session, None
+        grab, self._grab = self._grab, None
         audio = self.audio.end()
         self._snd("stop")
-        self._jobs.put(("dictate", rid, audio, self._ctx, self._style, session, t_release))
+        job = ("dictate", rid, audio, self._ctx, self._style, session, t_release)
+        self._jobs.put(job + (grab,) if grab is not None else job)     # the grab only when there is one
 
     def _do_cancel(self, why: str) -> None:
         """``why``: esc | shortcut | game mode | paused | hotkey-changed."""
@@ -625,7 +668,7 @@ class LocalFlowApp:
 
     # ------------------------------------------------------------------ worker thread (STT -> cleanup -> insert)
     def _worker(self) -> None:
-        """One job at a time: ("dictate", rid, audio, ctx, style, session, t_rel), ("command", rid, audio, target,
+        """One job at a time: ("dictate", rid, audio, ctx, style, session, t_rel, grab), ("command", rid, audio, target,
         t_rel) or ("paste", hwnd). Insertions are serialized here, so they never interleave."""
         while not self._shutdown.is_set():
             try:
@@ -667,12 +710,13 @@ class LocalFlowApp:
             return False
         return True
 
-    def _run_dictation(self, rid, audio, ctx, sty, session, t_rel) -> None:
+    def _run_dictation(self, rid, audio, ctx, sty, session, t_rel, grab=None) -> None:
         try:
             if not self._wait_stt(rid):
                 return
+            extra = {"screen": grab} if grab is not None else {}    # this dictation's own screen read
             r = self.pipeline.process(audio, app_exe=ctx[0], app_title=ctx[1], t_release=t_rel,
-                                      style_ctx=sty, session=session)
+                                      style_ctx=sty, session=session, **extra)
             self.last_result = r
             if r["status"] == "ok":
                 if r.get("text"):
@@ -700,6 +744,8 @@ class LocalFlowApp:
             self._job_ov(rid, "error", "Transcription failed")
             self._snd("error")
         finally:
+            if grab is not None:
+                grab.cancel()
             if session is not None:     # dropped before pipeline.finish (model not ready, error): stop its threads
                 try:
                     session.cancel()

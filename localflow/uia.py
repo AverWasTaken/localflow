@@ -1,8 +1,9 @@
 """Shared UI Automation plumbing: comtypes import on an MTA thread, small Win32 focus helpers, and ``UiaThread`` -
 one lazily started COM (MTA) thread that owns its own CUIAutomation object and runs posted jobs with a deadline.
 
-Used by autocomplete.py (helpers; its worker thread keeps its own UiaReader because that loop also blocks on HTTP)
-and fieldprobe.py (the "is a text box focused?" check right before a dictation is inserted).
+Used by autocomplete.py (helpers; its worker thread keeps its own UiaReader because that loop also blocks on HTTP),
+fieldprobe.py (the "is a text box focused?" check right before a dictation is inserted) and screentext.py (the text
+of the window being dictated into, on its own UiaThread).
 
 Rules for ``UiaThread`` jobs: a job is ``fn(ctx)`` and runs on the UIA thread; COM pointers never leave it (return
 plain Python values only). A caller that stops waiting abandons the job: its late result is dropped. While a job is
@@ -172,6 +173,13 @@ class UiaThread:
             raise box["error"]
         return box.get("value")
 
+    def start(self, fn: Callable[[UiaContext], Any]) -> Optional[dict]:
+        """Queue ``fn(ctx)`` without waiting. Returns a box whose "done" event is set once it ran (then "value" or
+        "error" is in it); a caller that stops caring sets box["abandoned"] = True and drops the box. None when
+        another job is still queued / running or UIA is unavailable."""
+        box: dict = {"done": threading.Event()}
+        return box if self._submit(fn, box) else None
+
     def post(self, fn: Callable[[UiaContext], Any]) -> bool:
         """Fire and forget (warm-up). False when it was dropped (busy / unavailable)."""
         return self._submit(fn, {"done": threading.Event(), "abandoned": True})
@@ -213,6 +221,60 @@ class UiaThread:
                     self._pending -= 1
                 box["done"].set()
                 box = fn = None             # drop references (late results of abandoned calls die here)
+
+
+# ----------------------------------------------------------------------------- read helpers (UIA thread only)
+# shared by autocomplete.UiaReader (page context) and screentext.py (the text of the window being dictated into)
+def document_of(U, walker, el, max_up: int = 40, include_self: bool = False):
+    """The nearest Document element at or above ``el`` (``include_self``) or strictly above it; None if none."""
+    cur = el
+    try:
+        if include_self and cur is not None and int(cur.CurrentControlType) == U.UIA_DocumentControlTypeId:
+            return cur
+        for _ in range(max_up):
+            cur = walker.GetParentElement(cur)
+            if cur is None:
+                return None
+            if int(cur.CurrentControlType) == U.UIA_DocumentControlTypeId:
+                return cur
+    except Exception:
+        return None
+    return None
+
+
+def visible_ranges_text(tp, cap: int) -> str:
+    """Text of a TextPattern's visible ranges, up to about ``cap`` characters. Raises on COM errors."""
+    vis = tp.GetVisibleRanges()
+    chunks, total = [], 0
+    for i in range(vis.Length):
+        t = vis.GetElement(i).GetText(max(cap - total, 0)) or ""
+        chunks.append(t)
+        total += len(t)
+        if total >= cap:
+            break
+    return "\n".join(chunks)
+
+
+def names_text(U, uia, hwnd: int, cap: int) -> str:
+    """Names of the Text elements in a window (classic Win32 apps without a document), up to about ``cap``
+    characters and 400 elements. Raises on COM errors."""
+    root = uia.ElementFromHandle(wintypes.HWND(hwnd))
+    cr = uia.CreateCacheRequest()
+    cr.AddProperty(U.UIA_NamePropertyId)
+    cond = uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_TextControlTypeId)
+    els = root.FindAllBuildCache(U.TreeScope_Descendants, cond, cr)
+    out, total = [], 0
+    for i in range(min(els.Length, 400)):
+        try:
+            t = els.GetElement(i).CachedName or ""
+        except Exception:
+            continue
+        if t.strip():
+            out.append(t)
+            total += len(t) + 1
+            if total >= cap:
+                break
+    return "\n".join(out)
 
 
 _shared: Optional[UiaThread] = None

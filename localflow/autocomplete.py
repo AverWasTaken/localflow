@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 
 from . import winutil as w
 from .uia import _GTI, _fg_hwnd, _import_comtypes_mta, _window_pid, gui_thread_caret  # noqa: F401  (shared, patched by tests)
+from .uia import document_of as uia_document_of, names_text, visible_ranges_text
 
 log = logging.getLogger(__name__)
 
@@ -1078,18 +1079,7 @@ class UiaReader:
         return None
 
     def _document_of(self, el, max_up: int = 40):
-        U = self.U
-        cur = el
-        try:
-            for _ in range(max_up):
-                cur = self._walker.GetParentElement(cur)
-                if cur is None:
-                    return None
-                if int(cur.CurrentControlType) == U.UIA_DocumentControlTypeId:
-                    return cur
-        except Exception:
-            return None
-        return None
+        return uia_document_of(self.U, self._walker, el, max_up)
 
     # ---- page context
     def page_text(self, hwnd: int, fld: Field, cap: int) -> tuple[str, str]:
@@ -1122,15 +1112,7 @@ class UiaReader:
                 raw = ""
         if tp is not None and not raw.strip():
             try:
-                vis = tp.GetVisibleRanges()
-                chunks, total = [], 0
-                for i in range(vis.Length):
-                    t = vis.GetElement(i).GetText(max(cap * 4 - total, 0)) or ""
-                    chunks.append(t)
-                    total += len(t)
-                    if total >= cap * 4:
-                        break
-                raw = "\n".join(chunks)
+                raw = visible_ranges_text(tp, cap * 4)
                 method = "visible-ranges"
             except Exception as e:
                 log.debug("autocomplete: visible ranges failed (%s)", type(e).__name__)
@@ -1144,24 +1126,7 @@ class UiaReader:
         return trim_page(raw, (fld.before or "") + (fld.after or ""), cap), method
 
     def _names_text(self, hwnd: int, cap: int) -> str:
-        U = self.U
-        root = self.uia.ElementFromHandle(wintypes.HWND(hwnd))
-        cr = self.uia.CreateCacheRequest()
-        cr.AddProperty(U.UIA_NamePropertyId)
-        cond = self.uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_TextControlTypeId)
-        els = root.FindAllBuildCache(U.TreeScope_Descendants, cond, cr)
-        out, total = [], 0
-        for i in range(min(els.Length, 400)):
-            try:
-                t = els.GetElement(i).CachedName or ""
-            except Exception:
-                continue
-            if t.strip():
-                out.append(t)
-                total += len(t) + 1
-                if total >= cap:
-                    break
-        return "\n".join(out)
+        return names_text(self.U, self.uia, hwnd, cap)
 
 
 # ----------------------------------------------------------------------------- LLM
